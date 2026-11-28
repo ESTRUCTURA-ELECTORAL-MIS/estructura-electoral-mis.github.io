@@ -91,7 +91,7 @@ function pantallaLogin() {
       Abra el archivo <b>js/config.js</b> y pegue la URL de su Aplicación web de Google (la que termina en <b>/exec</b>).</div></main>`);
   }
   render(app, html`<main style="max-width:420px">
-    <img class="login-logo" src="icons/icon.svg" alt="">
+    <img class="login-logo" src="icon.svg" alt="">
     <h1 class="centro">Sistema Electoral</h1>
     <p class="centro muted">Michoacán · Acceso solo para personal autorizado</p>
     <form class="tarjeta" id="f">

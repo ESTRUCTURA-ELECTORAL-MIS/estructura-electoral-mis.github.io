@@ -50,7 +50,7 @@ function cargarExcelJS() {
   if (!excelP) excelP = new Promise((res, rej) => {
     if (window.ExcelJS) return res(window.ExcelJS);
     const s = document.createElement('script');
-    s.src = new URL('vendor/exceljs.min.js', document.baseURI).href;
+    s.src = new URL('exceljs.min.js', document.baseURI).href;
     s.onload = () => res(window.ExcelJS); s.onerror = () => { excelP = null; rej(new Error('No se pudo cargar el lector de Excel')); };
     document.head.appendChild(s);
   });

@@ -1,6 +1,6 @@
 // Lectura de la INE dentro del celular (funciona sin internet una vez descargado).
 let workerP = null;
-const V = new URL('vendor/tesseract/', document.baseURI).href;
+const V = new URL('./', document.baseURI).href;
 
 function cargarScript(src) {
   return new Promise((res, rej) => {

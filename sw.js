@@ -1,17 +1,17 @@
 // Service worker: permite abrir la app y capturar sin internet.
 // Los datos nunca pasan por aquí: van directo a Google (otro dominio) y no se guardan en caché.
-const VERSION = 'g1';
+const VERSION = 'g2';
 const SHELL = `shell-${VERSION}`;
-const VENDOR = 'vendor-v1';
+const VENDOR = 'vendor-v2';
 const ARCHIVOS = [
-  './', 'index.html', 'css/app.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png',
-  'js/app.js', 'js/api.js', 'js/config.js', 'js/google.js', 'js/store.js', 'js/ui.js', 'js/sync.js', 'js/ocr.js', 'js/ine.js',
-  'js/captura.js', 'js/admin.js', 'js/compromiso.js', 'js/catalogo.js',
+  './', 'index.html', 'app.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png',
+  'app.js', 'api.js', 'config.js', 'google.js', 'store.js', 'ui.js', 'sync.js', 'ocr.js', 'ine.js',
+  'captura.js', 'admin.js', 'compromiso.js', 'catalogo.js',
 ];
 const LECTOR = [
-  'vendor/tesseract/tesseract.min.js', 'vendor/tesseract/worker.min.js',
-  'vendor/tesseract/tesseract-core-simd-lstm.wasm.js', 'vendor/tesseract/tesseract-core-lstm.wasm.js',
-  'vendor/tesseract/spa.traineddata.gz',
+  'tesseract.min.js', 'worker.min.js',
+  'tesseract-core-simd-lstm.wasm.js', 'tesseract-core-lstm.wasm.js',
+  'spa.traineddata.gz',
 ];
 
 self.addEventListener('install', (e) => {
@@ -35,7 +35,7 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
 
-  if (url.pathname.includes('/vendor/')) {
+  if (/(tesseract|worker)\.min\.js$|\.wasm\.js$|traineddata\.gz$|exceljs\.min\.js$/.test(url.pathname)) {
     const clave = url.origin + url.pathname;
     e.respondWith(caches.open(VENDOR).then(async (c) => {
       const m = await c.match(clave);
