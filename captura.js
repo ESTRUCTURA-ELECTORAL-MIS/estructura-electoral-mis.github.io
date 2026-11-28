@@ -1,0 +1,312 @@
+// Asistente de captura: 1) foto frente  2) foto reverso  3) revisar datos  4) rol, permiso y guardar
+import { html, raw, render, $, $$, toast, sec4, uuid } from './ui.js';
+import { parseINE, claveValida, curpValida, RE_CURP } from './ine.js';
+import { leerImagen, comprimir } from './ocr.js';
+import { pendientePut } from './store.js';
+import { api } from './api.js';
+import { sincronizar } from './sync.js';
+
+const ROLES = [
+  ['firma', 'Firma', 'Solo firma'],
+  ['RC', 'RC', 'Rep. de casilla'],
+  ['RG', 'RG', 'Rep. general'],
+  ['RP', 'RP', 'Rep. partido'],
+  ['apoyo', 'Apoyo', 'Ayuda general'],
+];
+
+export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
+  const s = {
+    paso: 1, frente: null, reverso: null, frenteURL: '', reversoURL: '',
+    d: { nombre: '', paterno: '', materno: '', clave: '', curp: '', seccion: '', domicilio: '', telefono: '' },
+    avisos: [], rol: '', calidad: '', casilla_id: null, permiso: false, leido: false, duplicada: false,
+  };
+  const porSeccion = new Map();
+  for (const c of ctx.casillas) {
+    if (!porSeccion.has(c.seccion)) porSeccion.set(c.seccion, []);
+    porSeccion.get(c.seccion).push(c);
+  }
+
+  const pasos = (n) => html`<div class="pasos" aria-label="Paso ${n} de 4">${raw([1, 2, 3, 4].map((i) => `<i class="${i < n ? 'hecho' : i === n ? 'actual' : ''}"></i>`).join(''))}</div>`;
+  const salir = () => {
+    if ((s.frente || s.d.clave) && !confirm('¿Salir sin guardar este registro?')) return;
+    limpiar(); alTerminar();
+  };
+  const limpiar = () => { [s.frenteURL, s.reversoURL].forEach((u) => u && URL.revokeObjectURL(u)); };
+
+  function pasoFoto(lado) {
+    const esFrente = lado === 'frente';
+    const url = esFrente ? s.frenteURL : s.reversoURL;
+    render(el, html`
+      ${pasos(esFrente ? 1 : 2)}
+      <div class="paso-titulo">${esFrente ? 'Foto del FRENTE de la INE' : 'Foto del REVERSO de la INE'}</div>
+      <p class="muted">${esFrente ? 'Donde viene la foto y el nombre.' : 'Donde vienen los códigos de barras y las letras con <<<.'} Ponga la credencial sobre algo oscuro, con buena luz y sin reflejos.</p>
+      <label class="foto-zona" id="zona">
+        ${url ? html`<img src="${url}" alt="Foto ${lado}">` : html`<span class="ico">📷</span><span>Toque aquí para tomar la foto</span>`}
+        <input type="file" accept="image/*" capture="environment" id="foto">
+      </label>
+      ${url ? html`<p class="centro small muted">¿Salió borrosa? Toque la foto para repetirla.</p>` : ''}
+      <div class="acciones-pie">
+        <button class="btn grande" id="atras">${esFrente ? 'Cancelar' : 'Atrás'}</button>
+        <button class="btn grande primario" id="sig" ${url ? '' : 'disabled'}>Siguiente</button>
+      </div>
+      ${esFrente ? html`<p class="centro"><button class="btn chico" id="manual" style="border:0;background:none;color:var(--azul-2);text-decoration:underline">Escribir los datos a mano (sin foto)</button></p>` : ''}
+    `);
+    $('#foto', el).addEventListener('change', async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try {
+        const blob = await comprimir(f);
+        if (esFrente) { if (s.frenteURL) URL.revokeObjectURL(s.frenteURL); s.frente = blob; s.frenteURL = URL.createObjectURL(blob); }
+        else { if (s.reversoURL) URL.revokeObjectURL(s.reversoURL); s.reverso = blob; s.reversoURL = URL.createObjectURL(blob); }
+        s.leido = false;
+        pasoFoto(lado);
+      } catch { toast('No se pudo abrir la foto. Intente de nuevo.', 'mal'); }
+    });
+    $('#atras', el).onclick = () => (esFrente ? salir() : pasoFoto('frente'));
+    $('#sig', el).onclick = () => (esFrente ? pasoFoto('reverso') : leer());
+    const m = $('#manual', el);
+    if (m) m.onclick = () => { s.leido = true; pasoDatos(); };
+  }
+
+  async function leer() {
+    if (s.leido) return pasoDatos();
+    render(el, html`
+      ${pasos(3)}
+      <div class="tarjeta centro">
+        <div style="font-size:3rem">🔎</div>
+        <div class="paso-titulo">Leyendo la credencial…</div>
+        <p class="muted" id="etapa">Preparando el lector (la primera vez tarda un poco más)</p>
+        <div class="progreso-ocr"><i id="prog"></i></div>
+        <button class="btn" id="saltar">Escribir a mano</button>
+      </div>`);
+    let cancelado = false;
+    $('#saltar', el).onclick = () => { cancelado = true; s.leido = true; pasoDatos(); };
+    const prog = (base) => (p) => { const i = $('#prog', el); if (i) i.style.width = Math.round((base + p * 50)) + '%'; };
+    try {
+      const etapa = () => $('#etapa', el);
+      if (etapa()) etapa().textContent = 'Leyendo el frente…';
+      const tf = await leerImagen(s.frente, prog(0));
+      if (cancelado) return;
+      if (etapa()) etapa().textContent = 'Leyendo el reverso…';
+      const tr = s.reverso ? await leerImagen(s.reverso, prog(50)) : '';
+      if (cancelado) return;
+      let r = parseINE(tf, tr);
+      // Si algo no quedó claro, segunda lectura de la foto original y se combinan ambas
+      const dudosa = !r.clave || !r.seccion || !curpValida(r.curp) || r.avisos.length;
+      if (dudosa && !cancelado) {
+        if (etapa()) etapa().textContent = 'Revisando otra vez para mayor precisión…';
+        const tf2 = await leerImagen(s.frente, null, false);
+        if (cancelado) return;
+        r = parseINE(tf + '\n' + tf2, tr);
+      }
+      for (const k of ['nombre', 'paterno', 'materno', 'clave', 'curp', 'seccion', 'domicilio']) if (r[k]) s.d[k] = r[k];
+      s.avisos = r.avisos;
+      const faltan = ['clave', 'seccion'].filter((k) => !r[k]);
+      if (faltan.length) s.avisos.unshift(`No se pudo leer: ${faltan.map((k) => (k === 'clave' ? 'clave de elector' : 'sección')).join(' y ')}. Escríbalo viendo la credencial.`);
+    } catch (e) {
+      if (cancelado) return;
+      s.avisos = ['No se pudo leer la credencial automáticamente. Escriba los datos viendo la INE.'];
+      console.error(e);
+    }
+    s.leido = true;
+    pasoDatos();
+  }
+
+  function infoSeccion() {
+    const n = parseInt(s.d.seccion, 10);
+    if (!s.d.seccion) return { ok: false, msg: 'Escriba la sección (4 dígitos)' };
+    const cas = porSeccion.get(n);
+    if (!cas) return { ok: false, msg: `La sección ${sec4(n)} no está en su zona asignada` };
+    const c = cas[0];
+    return { ok: true, msg: `${c.municipio} · Distrito ${c.distrito} · ${cas.length} casilla${cas.length > 1 ? 's' : ''}`, casillas: cas };
+  }
+
+  function pasoDatos() {
+    render(el, html`
+      ${pasos(3)}
+      <div class="paso-titulo">Revise los datos</div>
+      <p class="muted">Compare con la credencial y corrija lo que esté mal.</p>
+      ${s.avisos.map((a) => html`<div class="aviso ambar">⚠️ ${a}</div>`)}
+      ${s.frenteURL ? html`<details class="tarjeta" style="padding:10px 14px"><summary>Ver fotos</summary><div class="fotos-dlg" style="margin-top:8px"><img src="${s.frenteURL}" alt="Frente">${s.reversoURL ? html`<img src="${s.reversoURL}" alt="Reverso">` : ''}</div></details>` : ''}
+      <div class="tarjeta">
+        <label class="campo"><span>Clave de elector (18 caracteres) *</span>
+          <input type="text" class="mono" id="clave" maxlength="18" autocomplete="off" autocapitalize="characters" spellcheck="false" value="${s.d.clave}">
+          <div class="ayuda" id="clave-ayuda"></div></label>
+        <label class="campo"><span>Sección (4 dígitos) *</span>
+          <input type="tel" inputmode="numeric" class="mono" id="seccion" maxlength="4" autocomplete="off" value="${s.d.seccion}">
+          <div class="ayuda" id="sec-ayuda"></div></label>
+        <label class="campo"><span>Nombre(s) *</span><input type="text" id="nombre" autocapitalize="characters" value="${s.d.nombre}"></label>
+        <div class="grid2">
+          <label class="campo"><span>Apellido paterno</span><input type="text" id="paterno" autocapitalize="characters" value="${s.d.paterno}"></label>
+          <label class="campo"><span>Apellido materno</span><input type="text" id="materno" autocapitalize="characters" value="${s.d.materno}"></label>
+        </div>
+        <label class="campo"><span>CURP</span><input type="text" class="mono" id="curp" maxlength="18" autocomplete="off" autocapitalize="characters" spellcheck="false" value="${s.d.curp}">
+          <div class="ayuda" id="curp-ayuda"></div></label>
+        <label class="campo"><span>Domicilio</span><textarea id="domicilio" autocapitalize="characters">${s.d.domicilio}</textarea></label>
+      </div>
+      <div class="acciones-pie">
+        <button class="btn grande" id="atras">Atrás</button>
+        <button class="btn grande primario" id="sig">Siguiente</button>
+      </div>`);
+
+    const upd = () => {
+      for (const k of ['nombre', 'paterno', 'materno', 'domicilio']) s.d[k] = $('#' + k, el).value.toUpperCase();
+      s.d.clave = $('#clave', el).value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      s.d.curp = $('#curp', el).value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      s.d.seccion = $('#seccion', el).value.replace(/\D/g, '');
+      const ci = $('#clave', el), ca = $('#clave-ayuda', el);
+      const cOk = claveValida(s.d.clave);
+      ci.className = 'mono ' + (s.d.clave ? (cOk && !s.duplicada ? 'ok' : 'mal') : '');
+      ca.className = 'ayuda ' + (s.d.clave ? (cOk && !s.duplicada ? 'ok' : 'mal') : '');
+      ca.textContent = !s.d.clave ? '6 letras, 8 números, H o M, 3 números' : s.duplicada ? '⛔ Esta clave YA está registrada' : cOk ? '✓ Clave con formato correcto' : `Formato incorrecto (${s.d.clave.length}/18)`;
+      const si = $('#seccion', el), sa = $('#sec-ayuda', el);
+      const inf = infoSeccion();
+      si.className = 'mono ' + (s.d.seccion ? (inf.ok ? 'ok' : 'mal') : '');
+      sa.className = 'ayuda ' + (s.d.seccion ? (inf.ok ? 'ok' : 'mal') : '');
+      sa.textContent = s.d.seccion ? (inf.ok ? '✓ ' + inf.msg : inf.msg) : '';
+      const ui = $('#curp', el), ua = $('#curp-ayuda', el);
+      const uOk = curpValida(s.d.curp);
+      ui.className = 'mono ' + (s.d.curp ? (uOk ? 'ok' : 'mal') : '');
+      ua.className = 'ayuda ' + (s.d.curp ? (uOk ? 'ok' : 'mal') : '');
+      ua.textContent = !s.d.curp ? '' : uOk ? '✓ CURP correcta' : RE_CURP.test(s.d.curp) ? 'Revise: un carácter parece mal leído' : `Formato incorrecto (${s.d.curp.length}/18)`;
+    };
+    let tChk;
+    const revisarDuplicada = () => {
+      clearTimeout(tChk);
+      s.duplicada = false;
+      if (!claveValida(s.d.clave) || !navigator.onLine) return;
+      const clave = s.d.clave;
+      tChk = setTimeout(async () => {
+        try {
+          const r = await api('/registros/existe?clave=' + encodeURIComponent(clave));
+          if (clave === s.d.clave) { s.duplicada = r.existe; upd(); }
+        } catch { /* sin red: se revisa al sincronizar */ }
+      }, 400);
+    };
+    $$('input,textarea', el).forEach((i) => i.addEventListener('input', () => { upd(); if (i.id === 'clave') revisarDuplicada(); }));
+    upd(); revisarDuplicada();
+
+    $('#atras', el).onclick = () => (s.frente ? pasoFoto('reverso') : pasoFoto('frente'));
+    $('#sig', el).onclick = () => {
+      upd();
+      const err = [];
+      if (!claveValida(s.d.clave)) err.push('la clave de elector');
+      if (!infoSeccion().ok) err.push('la sección');
+      if (!s.d.nombre.trim()) err.push('el nombre');
+      if (s.d.curp && !RE_CURP.test(s.d.curp)) err.push('la CURP (o déjela vacía)');
+      if (err.length) return toast('Revise ' + err.join(', '), 'mal');
+      if (s.duplicada) return toast('Esa clave de elector ya está registrada', 'mal');
+      pasoRol();
+    };
+  }
+
+  function pasoRol() {
+    const inf = infoSeccion();
+    const cas = inf.casillas || [];
+    if (s.casilla_id && !cas.some((c) => c.id === s.casilla_id)) s.casilla_id = null;
+    const necesitaCalidad = ['RC', 'RG', 'RP'].includes(s.rol);
+    if (s.rol === 'RC' && !s.casilla_id) {
+      const b = cas.find((c) => /^B/.test(c.tipo)) || cas[0];
+      s.casilla_id = b ? b.id : null; // preselecciona la básica B1
+    }
+    render(el, html`
+      ${pasos(4)}
+      <div class="paso-titulo">¿Cómo nos va a ayudar?</div>
+      <p class="muted">${[s.d.nombre, s.d.paterno, s.d.materno].filter(Boolean).join(' ')} · Sección ${sec4(s.d.seccion)}</p>
+      <div class="opciones" id="roles">
+        ${ROLES.map(([v, t, sub]) => html`<button class="opcion ${s.rol === v ? 'sel' : ''}" data-rol="${v}">${t}<small>${sub}</small></button>`)}
+      </div>
+      ${necesitaCalidad ? html`
+        <h3>¿Propietario o suplente?</h3>
+        <div class="opciones" style="grid-template-columns:1fr 1fr">
+          <button class="opcion ${s.calidad === 'propietario' ? 'sel' : ''}" data-cal="propietario">Propietario</button>
+          <button class="opcion ${s.calidad === 'suplente' ? 'sel' : ''}" data-cal="suplente">Suplente</button>
+        </div>` : ''}
+      ${s.rol === 'RC' ? html`
+        <h3>Casilla</h3>
+        <div class="casillas-lista">
+          ${cas.map((c) => html`<button class="opcion casilla-op ${s.casilla_id === c.id ? 'sel' : ''}" data-cas="${c.id}">
+            <b>${sec4(c.seccion)} ${c.tipo}${/^B/.test(c.tipo) ? ' · Básica' : ''}</b><small>${c.ubicacion || ''}${c.domicilio ? ' — ' + c.domicilio : ''}</small></button>`)}
+        </div>` : ''}
+      <label class="campo"><span>Teléfono (10 dígitos)</span>
+        <input type="tel" inputmode="numeric" id="tel" maxlength="14" value="${s.d.telefono}" placeholder="443 123 4567"></label>
+      <label class="permiso ${s.permiso ? 'sel' : ''}" id="permiso-l">
+        <input type="checkbox" id="permiso" ${s.permiso ? 'checked' : ''}>
+        <span><b>La persona me dio su permiso</b> para guardar sus datos y la foto de su INE, para registrarla como apoyo o representante. Le expliqué para qué son.</span>
+      </label>
+      <div class="acciones-pie">
+        <button class="btn grande" id="atras">Atrás</button>
+        <button class="btn grande exito" id="guardar">Guardar</button>
+      </div>`);
+    const tel = () => { s.d.telefono = $('#tel', el).value; };
+    $$('[data-rol]', el).forEach((b) => (b.onclick = () => { tel(); s.rol = b.dataset.rol; if (!['RC', 'RG', 'RP'].includes(s.rol)) s.calidad = ''; pasoRol(); }));
+    $$('[data-cal]', el).forEach((b) => (b.onclick = () => { tel(); s.calidad = b.dataset.cal; pasoRol(); }));
+    $$('[data-cas]', el).forEach((b) => (b.onclick = () => { tel(); s.casilla_id = b.dataset.cas; pasoRol(); }));
+    $('#permiso', el).onchange = (e) => { s.permiso = e.target.checked; $('#permiso-l', el).classList.toggle('sel', s.permiso); };
+    $('#atras', el).onclick = () => { tel(); pasoDatos(); };
+    $('#guardar', el).onclick = async () => {
+      tel();
+      const t = s.d.telefono.replace(/\D/g, '');
+      if (!s.rol) return toast('Seleccione cómo va a ayudar', 'mal');
+      if (['RC', 'RG', 'RP'].includes(s.rol) && !s.calidad) return toast('Seleccione propietario o suplente', 'mal');
+      if (s.rol === 'RC' && !s.casilla_id) return toast('Seleccione la casilla', 'mal');
+      if (t && t.length !== 10) return toast('El teléfono debe tener 10 dígitos', 'mal');
+      if (!s.permiso) return toast('Falta marcar el permiso de la persona', 'mal');
+      $('#guardar', el).disabled = true;
+      await guardar();
+    };
+  }
+
+  async function guardar() {
+    const id = previo ? previo.uuid : uuid();
+    const datos = {
+      uuid: id, ...s.d, telefono: s.d.telefono.replace(/\D/g, ''), seccion: parseInt(s.d.seccion, 10),
+      rol: s.rol, calidad: ['RC', 'RG', 'RP'].includes(s.rol) ? s.calidad : null,
+      casilla_id: s.rol === 'RC' ? s.casilla_id : null, consentimiento: true, capturado_at: new Date().toISOString(),
+    };
+    try {
+      // Siempre se guarda primero en el celular; luego se envía cuando haya señal.
+      await pendientePut({ uuid: id, datos, frente: s.frente, reverso: s.reverso, estado: 'pendiente', creado: Date.now(), nombre: [s.d.nombre, s.d.paterno].join(' ') });
+    } catch (e) {
+      toast('No se pudo guardar en el celular: ' + e.message, 'mal');
+      $('#guardar', el).disabled = false;
+      return;
+    }
+    limpiar();
+    const enLinea = navigator.onLine;
+    render(el, html`
+      <div class="tarjeta centro" style="padding:28px 16px">
+        <div style="font-size:4rem">✅</div>
+        <div class="paso-titulo">¡Registro guardado!</div>
+        <p class="muted" id="estado-envio">${enLinea ? 'Enviando al sistema…' : 'Sin internet: se enviará solo cuando haya señal.'}</p>
+      </div>
+      <button class="btn enorme primario bloque" id="otra"><span class="ico">➕</span>Registrar otra persona</button>
+      <p></p>
+      <button class="btn grande bloque" id="inicio">Ir al inicio</button>`);
+    $('#otra', el).onclick = () => iniciarCaptura(el, ctx, alTerminar);
+    $('#inicio', el).onclick = () => alTerminar();
+    if (enLinea) {
+      await sincronizar();
+      const { pendienteGet } = await import('./store.js');
+      const p = await pendienteGet(id);
+      const e = $('#estado-envio', el);
+      if (!e) return;
+      if (!p) e.innerHTML = '<span class="etq ok">Enviado ✓</span>';
+      else if (p.estado === 'duplicada') e.innerHTML = '<span class="etq mal">Clave repetida: ya estaba registrada</span>';
+      else if (p.estado === 'error') e.textContent = '⚠️ ' + p.error;
+      else e.textContent = 'Señal débil: se enviará solo más tarde.';
+    }
+  }
+
+  if (previo) {
+    // Corregir un registro guardado que el sistema rechazó
+    const d = previo.datos;
+    Object.assign(s.d, { nombre: d.nombre || '', paterno: d.paterno || '', materno: d.materno || '', clave: d.clave || '',
+      curp: d.curp || '', seccion: d.seccion ? sec4(d.seccion) : '', domicilio: d.domicilio || '', telefono: d.telefono || '' });
+    Object.assign(s, { rol: d.rol, calidad: d.calidad || '', casilla_id: d.casilla_id, frente: previo.frente, reverso: previo.reverso, leido: true });
+    if (s.frente) s.frenteURL = URL.createObjectURL(s.frente);
+    if (s.reverso) s.reversoURL = URL.createObjectURL(s.reverso);
+    s.avisos = previo.error ? [previo.error] : [];
+    pasoDatos();
+  } else pasoFoto('frente');
+}
