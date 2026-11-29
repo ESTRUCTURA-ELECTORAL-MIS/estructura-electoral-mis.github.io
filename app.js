@@ -29,6 +29,7 @@ function zonaTxt(u) {
 
 function barraSuperior(extra = '') {
   return html`<header class="top">
+    <img class="top-logo" src="sombrero.png" alt="MIS">
     <div class="titulo"><b>${ctx.user.nombre || ctx.user.username}</b><small>${zonaTxt(ctx.user)}</small></div>
     <span class="estado-red ${navigator.onLine ? '' : 'off'}" id="red">${navigator.onLine ? 'En línea' : 'Sin internet'}</span>
     ${raw(extra)}
@@ -91,9 +92,9 @@ function pantallaLogin() {
       Abra el archivo <b>js/config.js</b> y pegue la URL de su Aplicación web de Google (la que termina en <b>/exec</b>).</div></main>`);
   }
   render(app, html`<main style="max-width:420px">
-    <img class="login-logo" src="icon.svg" alt="">
-    <h1 class="centro">Estructura Electoral MIS</h1>
-    <p class="centro muted">Michoacán · Acceso solo para personal autorizado</p>
+    <img class="login-logo" src="logo-mis.png" alt="Movimiento Independiente del Sombrero">
+    <h1 class="centro">Estructura Electoral del MIS</h1>
+    <p class="centro muted">Movimiento Independiente del Sombrero · Michoacán<br><small>Acceso solo para personal autorizado</small></p>
     <form class="tarjeta" id="f">
       <label class="campo"><span>Usuario</span><input type="text" name="u" autocomplete="username" autocapitalize="none" required></label>
       <label class="campo"><span>Contraseña</span><input type="password" name="p" autocomplete="current-password" required></label>
