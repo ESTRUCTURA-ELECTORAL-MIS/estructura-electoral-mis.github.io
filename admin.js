@@ -2,7 +2,10 @@
 import { html, raw, render, $, $$, toast, num, pct, sec4, ROL_TXT, fecha, dialogo, barra, esc } from './ui.js';
 import { api, descargar, imagenAutenticada } from './api.js';
 
-const NOMBRE_PROCESO = { '2024': 'Local 2023-2024', '2025': 'Judicial 2025' };
+const NOMBRE_PROCESO = { '2024': 'Local 2023-2024', '2025': 'Judicial 2025', '2027': 'Electoral 2026-2027' };
+// Elección que se usa por defecto: 2027 en cuanto esté cargada; mientras, 2023-2024
+const PREFERIDOS = ['2027', '2024'];
+const procesoPreferido = (lista) => PREFERIDOS.find((p) => lista.includes(p)) || lista[lista.length - 1];
 const nombreProceso = (p) => NOMBRE_PROCESO[p] || 'Proceso ' + p;
 const procesoDe = (c) => c.proceso || (String(c.id || '').match(/^(\d{4})-\d{4}-/) || [])[1] || '2024';
 let opcionesCache = null;
@@ -32,6 +35,8 @@ export async function vistaPanel(el, ctx) {
   if (ctx.user.rol === 'distrito') st.distrito = ctx.user.distrito;
   let op;
   try { op = await opciones(); } catch (e) { return render(el, html`<div class="aviso mal">${e.message}</div>`); }
+  const procs = (op.resumen.procesos || []).map((p) => p.proceso);
+  if (procs.length && (!st.procesoElegido || !procs.includes(st.proceso))) st.proceso = procesoPreferido(procs);
   if (!op.resumen.casillas) {
     return render(el, html`<div class="aviso ambar">El catálogo de casillas está vacío. ${esAdmin(ctx) ? raw('<a href="#/catalogo">Cárguelo aquí</a>.') : 'Pida al administrador que lo cargue.'}</div>`);
   }
@@ -63,7 +68,7 @@ export async function vistaPanel(el, ctx) {
   const ff = $('#f-fed', el);
   if (ff) ff.onchange = () => { st.federal = ff.value; vistaPanel(el, ctx); };
   const fp = $('#f-proc', el);
-  if (fp) fp.onchange = () => { st.proceso = fp.value; vistaPanel(el, ctx); };
+  if (fp) fp.onchange = () => { st.proceso = fp.value; st.procesoElegido = true; vistaPanel(el, ctx); };
   const filtrosExp = () => qs({ distrito: eligeDistrito(ctx) ? st.distrito : '', municipio: st.municipio, federal: esAdmin(ctx) ? st.federal : '' });
   $('#exp-csv', el).onclick = () => descargar('/exportar?formato=csv&' + filtrosExp(), 'registros.csv').catch((e) => toast(e.message, 'mal'));
   $('#exp-xlsx', el).onclick = () => descargar('/exportar?formato=xlsx&' + filtrosExp(), 'registros.xlsx').catch((e) => toast(e.message, 'mal'));
@@ -430,7 +435,7 @@ export async function vistaCatalogo(el, ctx, aviso) {
       <h2>Agregar o actualizar casillas</h2>
       <p class="small muted">Suba el Excel del listado de ubicación de casillas (se lee en esta computadora y se guarda en su Hoja de Google; tarda 1 a 2 minutos). Cada elección se guarda por separado: cargar una <b>no borra</b> las otras, y los registros ya capturados se conservan.</p>
       <label class="campo"><span>¿De qué elección es el archivo?</span><select id="proc">
-        <option value="2024">Proceso Local 2023-2024</option><option value="2025">Elección Judicial 2025</option></select></label>
+        <option value="2024">Proceso Local 2023-2024</option><option value="2025">Elección Judicial 2025</option><option value="2027">Proceso Electoral 2026-2027</option></select></label>
       <label class="campo"><span>Archivo Excel (.xlsx)</span><input type="file" id="arch" accept=".xlsx"></label>
       <button class="btn primario" id="subir">Cargar casillas</button>
       <div id="res" style="margin-top:12px"></div>

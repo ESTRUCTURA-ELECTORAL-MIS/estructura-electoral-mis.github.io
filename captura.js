@@ -6,7 +6,10 @@ import { pendientePut } from './store.js';
 import { api, llamar } from './api.js';
 import { sincronizar } from './sync.js';
 
-const NOMBRE_PROCESO = { '2024': 'Local 2023-2024', '2025': 'Judicial 2025' };
+const NOMBRE_PROCESO = { '2024': 'Local 2023-2024', '2025': 'Judicial 2025', '2027': 'Electoral 2026-2027' };
+// Elección que se usa por defecto: 2027 en cuanto esté cargada; mientras, 2023-2024
+const PREFERIDOS = ['2027', '2024'];
+const procesoPreferido = (lista) => PREFERIDOS.find((p) => lista.includes(p)) || lista[lista.length - 1];
 const nombreProceso = (p) => NOMBRE_PROCESO[p] || 'Proceso ' + p;
 const procesoDe = (c) => c.proceso || (String(c.id || '').match(/^(\d{4})-\d{4}-/) || [])[1] || '2024';
 
@@ -239,7 +242,7 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
     // Casillas de varios procesos electorales: el capturador elige de cuál
     const procesos = [...new Set(todas.map(procesoDe))].sort();
     if (s.casilla_id) s.proceso = procesoDe({ id: s.casilla_id });
-    if (!procesos.includes(s.proceso)) s.proceso = procesos.includes('2024') ? '2024' : procesos[0];
+    if (!procesos.includes(s.proceso)) s.proceso = procesoPreferido(procesos);
     const cas = todas.filter((c) => procesoDe(c) === s.proceso);
     if (s.casilla_id && !cas.some((c) => c.id === s.casilla_id)) s.casilla_id = null;
     const necesitaCalidad = ['RC', 'RG', 'RP'].includes(s.rol);
