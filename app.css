@@ -174,7 +174,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 tr.click { cursor: pointer; }
 tr.click:hover td { background: var(--azul-claro); }
 
-.pestanas { display: flex; gap: 6px; overflow-x: auto; margin-bottom: 12px; padding-bottom: 2px; }
+.pestanas { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; padding-bottom: 2px; }
 .pestanas button { flex: none; border: 1px solid var(--borde); background: var(--tarjeta); color: var(--texto); border-radius: 99px; padding: 8px 14px; font: inherit; font-size: .92rem; font-weight: 600; cursor: pointer; }
 .pestanas button.sel { background: var(--azul); color: #fff; border-color: var(--azul); }
 
