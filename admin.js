@@ -2,15 +2,20 @@
 import { html, raw, render, $, $$, toast, num, pct, sec4, ROL_TXT, fecha, dialogo, barra, esc } from './ui.js';
 import { api, descargar, imagenAutenticada } from './api.js';
 
+const NOMBRE_PROCESO = { '2024': 'Local 2023-2024', '2025': 'Judicial 2025' };
+const nombreProceso = (p) => NOMBRE_PROCESO[p] || 'Proceso ' + p;
+const procesoDe = (c) => c.proceso || (String(c.id || '').match(/^(\d{4})-\d{4}-/) || [])[1] || '2024';
 let opcionesCache = null;
 async function opciones() {
   if (!opcionesCache) opcionesCache = await api('/catalogo/opciones');
   return opcionesCache;
 }
 const esAdmin = (ctx) => ctx.user.rol === 'admin';
+const eligeDistrito = (ctx) => ['admin', 'federal'].includes(ctx.user.rol); // puede filtrar por distrito local
+const ROL_TXT_U = { admin: 'Admin', distrito: 'Resp. distrito local', federal: 'Resp. distrito federal', capturador: 'Capturador' };
 
-function selectDistrito(op, valor, id = 'f-dist', todos = 'Todos los distritos') {
-  return html`<select id="${id}"><option value="">${todos}</option>${op.distritos.map((d) => html`<option value="${d.distrito}" ${String(valor) === String(d.distrito) ? 'selected' : ''}>Distrito ${d.distrito} · ${d.nombre}</option>`)}</select>`;
+function selectDistrito(op, valor, id = 'f-dist', todos = 'Todos los distritos locales') {
+  return html`<select id="${id}"><option value="">${todos}</option>${op.distritos.map((d) => html`<option value="${d.distrito}" ${String(valor) === String(d.distrito) ? 'selected' : ''}>Distrito local ${d.distrito} · ${d.nombre}</option>`)}</select>`;
 }
 function selectMunicipio(op, distrito, valor, id = 'f-mun', todos = 'Todos los municipios') {
   const lista = op.municipios.filter((m) => !distrito || String(m.distrito) === String(distrito));
@@ -20,19 +25,20 @@ function selectMunicipio(op, distrito, valor, id = 'f-mun', todos = 'Todos los m
 const qs = (o) => Object.entries(o).filter(([, v]) => v !== '' && v != null).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
 
 // ================= PANEL =================
-const estadoPanel = { distrito: '', municipio: '', tab: 'distritos', buscar: '', soloFaltan: false };
+const estadoPanel = { distrito: '', municipio: '', tab: 'distritos', buscar: '', soloFaltan: false, proceso: '2024', federal: '' };
 
 export async function vistaPanel(el, ctx) {
   const st = estadoPanel;
-  if (!esAdmin(ctx)) st.distrito = ctx.user.distrito;
+  if (ctx.user.rol === 'distrito') st.distrito = ctx.user.distrito;
   let op;
   try { op = await opciones(); } catch (e) { return render(el, html`<div class="aviso mal">${e.message}</div>`); }
   if (!op.resumen.casillas) {
     return render(el, html`<div class="aviso ambar">El catálogo de casillas está vacío. ${esAdmin(ctx) ? raw('<a href="#/catalogo">Cárguelo aquí</a>.') : 'Pida al administrador que lo cargue.'}</div>`);
   }
-  if (st.tab === 'distritos' && !esAdmin(ctx)) st.tab = 'municipios';
-  const tabs = [['distritos', 'Distritos'], ['municipios', 'Municipios'], ['secciones', 'Secciones'], ['capturadores', 'Capturadores']]
-    .filter(([k]) => esAdmin(ctx) || k !== 'distritos');
+
+  const tabs = [['distritos', 'Distritos locales'], ['federales', 'Distritos federales'], ['municipios', 'Municipios'], ['secciones', 'Secciones'], ['capturadores', 'Capturadores']]
+    .filter(([k]) => esAdmin(ctx) || (ctx.user.rol === 'federal' ? k !== 'federales' : k !== 'distritos'));
+  if (!tabs.some(([k]) => k === st.tab)) st.tab = tabs[0][0];
 
   render(el, html`
     <div class="fila" style="margin-bottom:12px">
@@ -41,8 +47,10 @@ export async function vistaPanel(el, ctx) {
       <button class="btn chico" id="exp-xlsx">⬇ Excel</button>
     </div>
     <div class="fila" style="margin-bottom:12px">
-      ${esAdmin(ctx) ? html`<div class="crece">${selectDistrito(op, st.distrito)}</div>` : ''}
+      ${eligeDistrito(ctx) ? html`<div class="crece">${selectDistrito(op, st.distrito)}</div>` : ''}
       <div class="crece">${selectMunicipio(op, st.distrito, st.municipio)}</div>
+      ${(op.federales || []).length > 1 ? html`<div class="crece"><select id="f-fed"><option value="">Todos los distritos federales</option>${op.federales.map((x) => html`<option value="${x.distrito_federal}" ${String(st.federal) === String(x.distrito_federal) ? 'selected' : ''}>Federal ${x.distrito_federal} · ${x.nombre}</option>`)}</select></div>` : ''}
+      ${(op.resumen.procesos || []).length > 1 ? html`<div class="crece"><select id="f-proc">${op.resumen.procesos.map((p) => html`<option value="${p.proceso}" ${st.proceso === p.proceso ? 'selected' : ''}>Casillas: ${p.nombre}</option>`)}</select></div>` : ''}
     </div>
     <div id="kpis" class="kpis"><div class="kpi hero"><div class="l">Cargando…</div></div></div>
     <div class="pestanas" role="tablist">${tabs.map(([k, t]) => html`<button role="tab" class="${st.tab === k ? 'sel' : ''}" data-tab="${k}">${t}</button>`)}</div>
@@ -52,17 +60,21 @@ export async function vistaPanel(el, ctx) {
   if (fd) fd.onchange = () => { st.distrito = fd.value; st.municipio = ''; vistaPanel(el, ctx); };
   $('#f-mun', el).onchange = (e) => { st.municipio = e.target.value; if (st.municipio && st.tab === 'municipios') st.tab = 'secciones'; vistaPanel(el, ctx); };
   $$('[data-tab]', el).forEach((b) => (b.onclick = () => { st.tab = b.dataset.tab; vistaPanel(el, ctx); }));
-  const filtrosExp = () => qs({ distrito: esAdmin(ctx) ? st.distrito : '', municipio: st.municipio });
+  const ff = $('#f-fed', el);
+  if (ff) ff.onchange = () => { st.federal = ff.value; vistaPanel(el, ctx); };
+  const fp = $('#f-proc', el);
+  if (fp) fp.onchange = () => { st.proceso = fp.value; vistaPanel(el, ctx); };
+  const filtrosExp = () => qs({ distrito: eligeDistrito(ctx) ? st.distrito : '', municipio: st.municipio, federal: esAdmin(ctx) ? st.federal : '' });
   $('#exp-csv', el).onclick = () => descargar('/exportar?formato=csv&' + filtrosExp(), 'registros.csv').catch((e) => toast(e.message, 'mal'));
   $('#exp-xlsx', el).onclick = () => descargar('/exportar?formato=xlsx&' + filtrosExp(), 'registros.xlsx').catch((e) => toast(e.message, 'mal'));
 
-  const f = qs({ distrito: esAdmin(ctx) ? st.distrito : '', municipio: st.municipio });
+  const f = qs({ distrito: eligeDistrito(ctx) ? st.distrito : '', municipio: st.municipio, proceso: st.proceso, federal: esAdmin(ctx) ? st.federal : '' });
   try {
     const r = await api('/panel/resumen?' + f);
     const cob = pct(r.con_rc, r.casillas);
     render($('#kpis', el), html`
       <div class="kpi hero">
-        <div class="fila"><div class="crece"><div class="v">${num(r.con_rc)} <span class="muted" style="font-size:1.1rem;font-weight:500">de ${num(r.casillas)} casillas con RC</span></div>
+        <div class="fila"><div class="crece"><div class="v">${num(r.con_rc)} <span class="muted" style="font-size:1.1rem;font-weight:500">de ${num(r.casillas)} casillas con RC${(op.resumen.procesos || []).length > 1 ? ' · ' + nombreProceso(st.proceso) : ''}</span></div>
         <div class="l">Faltan <b>${num(r.faltan)}</b> casillas · ${num(r.completas)} con propietario y suplente</div></div>
         <div style="font-size:1.6rem;font-weight:700">${cob}%</div></div>
         <div class="barra" style="height:14px;margin-top:10px"><i style="width:${cob}%"></i></div>
@@ -79,12 +91,13 @@ export async function vistaPanel(el, ctx) {
   const t = $('#tabla', el);
   render(t, html`<p class="muted">Cargando…</p>`);
   try {
-    if (st.tab === 'capturadores') return tablaCapturadores(t, await api('/panel/capturadores?' + qs({ distrito: esAdmin(ctx) ? st.distrito : '' })));
+    if (st.tab === 'capturadores') return tablaCapturadores(t, await api('/panel/capturadores?' + qs({ distrito: eligeDistrito(ctx) ? st.distrito : '', federal: esAdmin(ctx) ? st.federal : '' })));
     const datos = await api(`/panel/${st.tab}?` + f);
     tablaCobertura(t, datos, st, (fila) => {
       if (st.tab === 'distritos') { st.distrito = fila.distrito; st.tab = 'municipios'; vistaPanel(el, ctx); }
-      else if (st.tab === 'municipios') { st.municipio = fila.municipio; st.distrito = esAdmin(ctx) ? fila.distrito : st.distrito; st.tab = 'secciones'; vistaPanel(el, ctx); }
-      else dialogoCasillas(fila);
+      else if (st.tab === 'federales') { st.federal = fila.distrito_federal || ''; st.tab = 'municipios'; vistaPanel(el, ctx); }
+      else if (st.tab === 'municipios') { st.municipio = fila.municipio; st.distrito = eligeDistrito(ctx) ? fila.distrito : st.distrito; st.tab = 'secciones'; vistaPanel(el, ctx); }
+      else dialogoCasillas(fila, st.proceso);
     });
   } catch (e) { render(t, html`<div class="aviso mal">${e.message}</div>`); }
 }
@@ -102,15 +115,17 @@ function tablaCobertura(t, datos, st, onClick) {
     render($('#cuerpo', t), html`
       <div class="tabla-wrap"><table>
         <thead><tr>
-          ${nivel === 'distritos' ? html`<th>Distrito</th>` : ''}
-          ${nivel !== 'distritos' ? html`<th>Municipio</th>` : ''}
+          ${nivel === 'distritos' ? html`<th>Distrito local</th>` : ''}
+          ${nivel === 'federales' ? html`<th>Distrito federal</th>` : ''}
+          ${nivel !== 'distritos' && nivel !== 'federales' ? html`<th>Municipio</th>` : ''}
           ${nivel === 'secciones' ? html`<th>Sección</th>` : ''}
           <th class="num">Casillas</th><th class="num">Con RC</th><th class="num">Faltan</th><th style="min-width:110px">Avance</th>
           <th class="num">Registros</th><th class="num">RC</th><th class="num">RG</th><th class="num">RP</th>
         </tr></thead>
         <tbody>${filas.map((x, i) => html`<tr class="click" data-i="${datos.indexOf(x)}">
           ${nivel === 'distritos' ? html`<td><b>${x.distrito}</b> ${x.nombre}</td>` : ''}
-          ${nivel !== 'distritos' ? html`<td>${x.municipio}${nivel === 'municipios' ? html` <span class="muted small">D${x.distrito}</span>` : ''}</td>` : ''}
+          ${nivel === 'federales' ? html`<td>${x.distrito_federal ? html`<b>${x.distrito_federal}</b> ${x.nombre_federal}` : 'Sin dato'}</td>` : ''}
+          ${nivel !== 'distritos' && nivel !== 'federales' ? html`<td>${x.municipio}${nivel === 'municipios' ? html` <span class="muted small">D${x.distrito}</span>` : ''}</td>` : ''}
           ${nivel === 'secciones' ? html`<td><b>${sec4(x.seccion)}</b></td>` : ''}
           <td class="num">${num(x.casillas)}</td><td class="num">${num(x.con_rc)}</td>
           <td class="num">${x.faltan ? html`<b>${num(x.faltan)}</b>` : html`<span class="etq ok">✓ 0</span>`}</td>
@@ -133,11 +148,11 @@ function tablaCobertura(t, datos, st, onClick) {
   pintar();
 }
 
-async function dialogoCasillas(fila) {
+async function dialogoCasillas(fila, proceso) {
   const d = dialogo(String(html`<h2>Sección ${sec4(fila.seccion)} · ${fila.municipio}</h2><div id="dc">Cargando…</div>
     <p></p><button class="btn bloque" data-cerrar>Cerrar</button>`));
   try {
-    const cas = await api('/panel/casillas?' + qs({ seccion: fila.seccion, distrito: fila.distrito }));
+    const cas = await api('/panel/casillas?' + qs({ seccion: fila.seccion, distrito: fila.distrito, proceso }));
     render($('#dc', d), html`<ul class="lista-reg">${cas.map((c) => html`<li><div class="crece"><b>${c.tipo}</b> <span class="small muted">${c.ubicacion}</span><br><span class="small muted">${c.domicilio}</span></div>
       <span>${c.propietarios ? html`<span class="etq ok">Prop. ${c.propietarios}</span>` : html`<span class="etq mal">Sin RC</span>`} ${c.suplentes ? html`<span class="etq">Supl. ${c.suplentes}</span>` : ''}</span></li>`)}</ul>`);
   } catch (e) { render($('#dc', d), html`<div class="aviso mal">${e.message}</div>`); }
@@ -147,8 +162,8 @@ function tablaCapturadores(t, rows) {
   render(t, html`<div class="tabla-wrap"><table>
     <thead><tr><th>Nombre</th><th>Usuario</th><th>Zona</th><th class="num">Hoy</th><th class="num">Registros</th><th class="num">RC</th><th>Último</th></tr></thead>
     <tbody>${rows.map((r) => html`<tr>
-      <td>${r.nombre || '—'} ${r.activo ? '' : html`<span class="etq mal">Inactivo</span>`} ${r.rol === 'distrito' ? html`<span class="etq">Resp.</span>` : ''}</td>
-      <td class="muted">${r.username}</td><td class="small">D${r.distrito ?? '—'}${r.municipio ? ' · ' + r.municipio : ''}</td>
+      <td>${r.nombre || '—'} ${r.activo ? '' : html`<span class="etq mal">Inactivo</span>`} ${r.rol === 'distrito' || r.rol === 'federal' ? html`<span class="etq">Resp.</span>` : ''}</td>
+      <td class="muted">${r.username}</td><td class="small">${r.rol === 'federal' ? 'Federal ' + r.distrito_federal : 'D' + (r.distrito ?? '—')}${r.municipio ? ' · ' + r.municipio : ''}</td>
       <td class="num">${num(r.hoy)}</td><td class="num"><b>${num(r.registros)}</b></td><td class="num">${num(r.rc)}</td>
       <td class="small muted">${r.ultimo ? fecha(r.ultimo) : 'nunca'}</td></tr>`)}</tbody>
   </table></div>
@@ -166,7 +181,7 @@ export async function vistaRegistros(el, ctx) {
       <button class="btn chico" id="exp-csv">⬇ CSV</button><button class="btn chico" id="exp-xlsx">⬇ Excel</button></div>
     <div class="tarjeta" style="padding:12px">
       <div class="fila">
-        ${esAdmin(ctx) ? html`<div class="crece" style="min-width:180px">${selectDistrito(op, st.distrito)}</div>` : ''}
+        ${eligeDistrito(ctx) ? html`<div class="crece" style="min-width:180px">${selectDistrito(op, st.distrito)}</div>` : ''}
         <select id="f-rol" class="crece" style="min-width:120px;flex:1"><option value="">Todos los roles</option>${Object.entries(ROL_TXT).map(([k, v]) => html`<option value="${k}" ${st.rol === k ? 'selected' : ''}>${v}</option>`)}</select>
         <input type="tel" inputmode="numeric" id="f-sec" placeholder="Sección" maxlength="4" value="${st.seccion}" style="max-width:120px">
         <input type="search" id="f-clave" class="mono" placeholder="Buscar clave de elector" maxlength="18" value="${st.clave}" style="flex:2;min-width:200px">
@@ -217,14 +232,14 @@ function detalleRegistro(x, ctx, recargar) {
   const d = dialogo(String(html`
     <h2>${x.nombre} ${x.paterno} ${x.materno}</h2>
     <p class="mono">${x.clave}</p>
-    <p class="small muted">CURP: ${x.curp || '—'}<br>Domicilio: ${x.domicilio || '—'}<br>Sección ${sec4(x.seccion)} · ${x.municipio} · Distrito ${x.distrito}<br>
+    <p class="small muted">CURP: ${x.curp || '—'}<br>Domicilio: ${x.domicilio || '—'}<br>Sección ${sec4(x.seccion)} · ${x.municipio} · Distrito local ${x.distrito}${x.distrito_federal ? ' · Distrito federal ' + x.distrito_federal + ' ' + x.distrito_federal_nombre : ''}<br>
       Capturó: ${x.capturador} · ${fecha(x.capturado_at)}</p>
     ${x.tiene_fotos ? html`<div class="fotos-dlg" id="fotos"><button class="btn" id="ver-fotos">Ver fotos de la INE</button></div>` : html`<p class="small muted">Sin fotos</p>`}
     <hr style="border:0;border-top:1px solid var(--borde);margin:16px 0">
     <label class="campo"><span>Rol</span><select id="e-rol">${Object.entries(ROL_TXT).map(([k, v]) => html`<option value="${k}" ${x.rol === k ? 'selected' : ''}>${v}</option>`)}</select></label>
     <label class="campo"><span>Propietario / suplente</span><select id="e-cal"><option value="">—</option>
       <option value="propietario" ${x.calidad === 'propietario' ? 'selected' : ''}>Propietario</option><option value="suplente" ${x.calidad === 'suplente' ? 'selected' : ''}>Suplente</option></select></label>
-    <label class="campo"><span>Casilla</span><select id="e-cas"><option value="">Sin casilla</option>${cas.map((c) => html`<option value="${c.id}" ${x.casilla_id === c.id ? 'selected' : ''}>${sec4(c.seccion)} ${c.tipo} · ${c.ubicacion}</option>`)}</select></label>
+    <label class="campo"><span>Casilla</span><select id="e-cas"><option value="">Sin casilla</option>${cas.map((c) => html`<option value="${c.id}" ${x.casilla_id === c.id ? 'selected' : ''}>${sec4(c.seccion)} ${c.tipo} · ${nombreProceso(procesoDe(c))} · ${c.ubicacion}</option>`)}</select></label>
     <label class="campo"><span>Teléfono</span><input type="tel" id="e-tel" value="${x.telefono || ''}"></label>
     <div class="acciones-pie"><button class="btn" id="cerrar">Cerrar</button><button class="btn primario" id="guardar">Guardar cambios</button></div>
     ${esAdmin(ctx) ? html`<p></p><button class="btn bloque peligro" id="borrar">Borrar registro</button>` : ''}`));
@@ -270,8 +285,8 @@ export async function vistaUsuarios(el, ctx) {
       <thead><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Zona asignada</th><th>Último acceso</th><th></th></tr></thead>
       <tbody>${filas.map((u) => html`<tr>
         <td>${u.nombre || '—'} ${u.activo ? '' : html`<span class="etq mal">Inactivo</span>`}</td><td class="muted">${u.username}</td>
-        <td><span class="etq">${{ admin: 'Admin', distrito: 'Resp. distrito', capturador: 'Capturador' }[u.rol]}</span></td>
-        <td class="small">${u.rol === 'admin' ? 'Todo' : `D${u.distrito}${u.municipio ? ' · ' + u.municipio : ''}${u.secciones ? ' · Secc. ' + u.secciones : ''}`}</td>
+        <td><span class="etq">${ROL_TXT_U[u.rol] || u.rol}</span></td>
+        <td class="small">${u.rol === 'admin' ? 'Todo' : u.rol === 'federal' ? `Distrito federal ${u.distrito_federal}` : `D${u.distrito}${u.municipio ? ' · ' + u.municipio : ''}${u.secciones ? ' · Secc. ' + u.secciones : ''}`}</td>
         <td class="small muted">${u.last_login ? fecha(u.last_login) : 'nunca'}</td>
         <td><button class="btn chico" data-edit="${u.id}">Editar</button></td></tr>`)}</tbody></table></div>
       <p class="small muted">${num(filas.length)} de ${num(usuarios.length)} usuarios</p>`);
@@ -303,14 +318,15 @@ function mostrarCredenciales(lista) {
 
 function formUsuario(op, ctx, u, recargar) {
   const nuevo = !u;
-  u = u || { rol: 'capturador', distrito: esAdmin(ctx) ? '' : ctx.user.distrito, municipio: '', secciones: '', nombre: '', telefono: '', username: '', activo: 1 };
+  u = u || { rol: 'capturador', distrito: ctx.user.rol === 'distrito' ? ctx.user.distrito : '', distrito_federal: '', municipio: '', secciones: '', nombre: '', telefono: '', username: '', activo: 1 };
   const d = dialogo(String(html`<h2>${nuevo ? 'Nuevo usuario' : 'Editar usuario'}</h2>
     <label class="campo"><span>Nombre completo</span><input type="text" id="u-nombre" value="${u.nombre}"></label>
     <label class="campo"><span>Usuario (para entrar)</span><input type="text" id="u-user" value="${u.username}" ${nuevo ? '' : 'disabled'} autocapitalize="none" placeholder="ej. juan.perez"></label>
     <label class="campo"><span>Teléfono</span><input type="tel" id="u-tel" value="${u.telefono || ''}"></label>
     ${esAdmin(ctx) ? html`<label class="campo"><span>Rol</span><select id="u-rol">
       <option value="capturador" ${u.rol === 'capturador' ? 'selected' : ''}>Capturador</option>
-      <option value="distrito" ${u.rol === 'distrito' ? 'selected' : ''}>Responsable de distrito</option>
+      <option value="distrito" ${u.rol === 'distrito' ? 'selected' : ''}>Responsable de distrito local</option>
+      <option value="federal" ${u.rol === 'federal' ? 'selected' : ''}>Responsable de distrito federal</option>
       <option value="admin" ${u.rol === 'admin' ? 'selected' : ''}>Administrador</option></select></label>` : ''}
     <div id="zona"></div>
     ${nuevo ? '' : html`<label class="permiso ${u.activo ? 'sel' : ''}"><input type="checkbox" id="u-activo" ${u.activo ? 'checked' : ''}><span><b>Activo</b> (si lo desactiva ya no podrá entrar)</span></label>`}
@@ -321,10 +337,14 @@ function formUsuario(op, ctx, u, recargar) {
     const dist = $('#u-dist', d) ? $('#u-dist', d).value : u.distrito;
     const mun = $('#u-mun', d) ? $('#u-mun', d).value : u.municipio;
     const sec = $('#u-sec', d) ? $('#u-sec', d).value : u.secciones;
+    if (rol === 'federal') {
+      const dfv = $('#u-df', d) ? $('#u-df', d).value : u.distrito_federal;
+      return render($('#zona', d), html`<label class="campo"><span>Distrito federal</span><select id="u-df"><option value="">Seleccione…</option>${(op.federales || []).map((x) => html`<option value="${x.distrito_federal}" ${String(dfv) === String(x.distrito_federal) ? 'selected' : ''}>Distrito federal ${x.distrito_federal} · ${x.nombre}</option>`)}</select></label>`);
+    }
     render($('#zona', d), rol === 'admin' ? '' : html`
-      ${esAdmin(ctx) ? html`<label class="campo"><span>Distrito</span>${selectDistrito(op, dist, 'u-dist', 'Seleccione…')}</label>` : ''}
+      ${eligeDistrito(ctx) ? html`<label class="campo"><span>Distrito local</span>${selectDistrito(op, dist, 'u-dist', 'Seleccione…')}</label>` : ''}
       ${rol === 'capturador' ? html`
-        <label class="campo"><span>Municipio</span>${selectMunicipio(op, dist, mun, 'u-mun', 'Todos los del distrito')}</label>
+        <label class="campo"><span>Municipio</span>${selectMunicipio(op, dist, mun, 'u-mun', ctx.user.rol === 'federal' ? 'Seleccione…' : 'Todos los del distrito')}</label>
         <label class="campo"><span>Secciones (opcional)</span><input type="text" id="u-sec" value="${sec || ''}" placeholder="ej. 1001, 1002, 1003">
           <div class="ayuda">Déjelo vacío para permitir todas las secciones del municipio/distrito.</div></label>` : ''}`);
     const ud = $('#u-dist', d);
@@ -338,6 +358,7 @@ function formUsuario(op, ctx, u, recargar) {
       nombre: $('#u-nombre', d).value, telefono: $('#u-tel', d).value,
       rol: $('#u-rol', d) ? $('#u-rol', d).value : 'capturador',
       distrito: $('#u-dist', d) ? $('#u-dist', d).value : ctx.user.distrito,
+      distrito_federal: $('#u-df', d) ? $('#u-df', d).value : undefined,
       municipio: $('#u-mun', d) ? $('#u-mun', d).value : '', secciones: $('#u-sec', d) ? $('#u-sec', d).value : '',
     };
     try {
@@ -363,7 +384,9 @@ function formUsuario(op, ctx, u, recargar) {
 
 function importarUsuarios(ctx, recargar) {
   const ejemplo = esAdmin(ctx)
-    ? 'usuario,nombre,rol,distrito,municipio,secciones,telefono\njuan.perez,Juan Pérez,capturador,10,MORELIA,"1001,1002",4431234567\nana.lopez,Ana López,distrito,10,,,'
+    ? 'usuario,nombre,rol,distrito,municipio,secciones,telefono,distrito_federal\njuan.perez,Juan Pérez,capturador,10,MORELIA,"1001,1002",4431234567,\nana.lopez,Ana López,distrito,10,,,,\nrosa.diaz,Rosa Díaz,federal,,,,,8'
+    : ctx.user.rol === 'federal'
+    ? 'usuario,nombre,distrito,municipio,secciones,telefono\njuan.perez,Juan Pérez,10,MORELIA,"1001,1002",4431234567'
     : 'usuario,nombre,municipio,secciones,telefono\njuan.perez,Juan Pérez,MORELIA,"1001,1002",4431234567';
   const d = dialogo(String(html`<h2>Importar usuarios (CSV)</h2>
     <p class="small">Cree cientos de capturadores de una vez. El archivo debe tener estas columnas (la contraseña se genera sola):</p>
@@ -391,37 +414,39 @@ function importarUsuarios(ctx, recargar) {
 }
 
 // ================= CATÁLOGO =================
-export async function vistaCatalogo(el) {
+export async function vistaCatalogo(el, ctx, aviso) {
   const op = await api('/catalogo/opciones').catch(() => null);
-  const r = op ? op.resumen : { casillas: 0 };
+  const r = op ? op.resumen : { casillas: 0, procesos: [] };
   render(el, html`<h1>Catálogo de casillas</h1>
     <div class="kpis">
-      <div class="kpi"><div class="v">${num(r.casillas)}</div><div class="l">Casillas</div></div>
+      <div class="kpi"><div class="v">${num(r.casillas)}</div><div class="l">Casillas (todas)</div></div>
       <div class="kpi"><div class="v">${num(r.secciones)}</div><div class="l">Secciones</div></div>
       <div class="kpi"><div class="v">${num(r.municipios)}</div><div class="l">Municipios</div></div>
       <div class="kpi"><div class="v">${num(r.distritos)}</div><div class="l">Distritos</div></div>
     </div>
+    ${(r.procesos || []).length ? html`<div class="tarjeta"><h2>Elecciones cargadas</h2><ul class="lista-reg">${r.procesos.map((p) => html`<li><div class="crece"><b>${p.nombre}</b></div><span class="etq">${num(p.casillas)} casillas</span></li>`)}</ul></div>` : ''}
+    ${aviso ? raw(aviso) : ''}
     <div class="tarjeta">
-      <h2>Actualizar catálogo</h2>
-      <p class="small muted">Suba el Excel oficial "Listado de ubicación de casillas" (se lee en esta computadora y se guarda en su Hoja de Google; tarda 1 a 2 minutos). El sistema detecta las columnas Distrito, Municipio, Sección, Tipo Casilla, Domicilio y Ubicación. Las casillas existentes se actualizan; los registros ya capturados se conservan.</p>
+      <h2>Agregar o actualizar casillas</h2>
+      <p class="small muted">Suba el Excel del listado de ubicación de casillas (se lee en esta computadora y se guarda en su Hoja de Google; tarda 1 a 2 minutos). Cada elección se guarda por separado: cargar una <b>no borra</b> las otras, y los registros ya capturados se conservan.</p>
+      <label class="campo"><span>¿De qué elección es el archivo?</span><select id="proc">
+        <option value="2024">Proceso Local 2023-2024</option><option value="2025">Elección Judicial 2025</option></select></label>
       <label class="campo"><span>Archivo Excel (.xlsx)</span><input type="file" id="arch" accept=".xlsx"></label>
-      <button class="btn primario" id="subir">Cargar catálogo</button>
+      <button class="btn primario" id="subir">Cargar casillas</button>
       <div id="res" style="margin-top:12px"></div>
     </div>`);
   $('#subir', el).onclick = async () => {
     const f = $('#arch', el).files[0];
     if (!f) return toast('Seleccione el archivo', 'mal');
-    const fd = new FormData(); fd.append('archivo', f);
+    const proceso = $('#proc', el).value;
+    const fd = new FormData(); fd.append('archivo', f); fd.append('proceso', proceso);
     $('#subir', el).disabled = true;
-    render($('#res', el), html`<p class="muted">Procesando… puede tardar unos segundos.</p>`);
+    render($('#res', el), html`<p class="muted">Procesando… puede tardar 1 a 2 minutos. No cierre esta página.</p>`);
     try {
       const x = await api('/catalogo', { method: 'POST', form: fd });
       opcionesCache = null;
-      el.querySelectorAll('.kpi .v').forEach((v, i) => { v.textContent = num([x.casillas, x.secciones, x.municipios, x.distritos][i]); });
-      render($('#res', el), html`<div class="aviso ok">✓ ${num(x.insertadas)} filas procesadas. Catálogo: ${num(x.casillas)} casillas, ${num(x.secciones)} secciones, ${num(x.municipios)} municipios, ${num(x.distritos)} distritos.</div>
-        ${x.errores.length ? html`<div class="aviso ambar">${raw(x.errores.map(esc).join('<br>'))}</div>` : ''}`);
-    } catch (e) { render($('#res', el), html`<div class="aviso mal">${e.message}</div>`); }
-    $('#subir', el).disabled = false;
+      vistaCatalogo(el, ctx, String(html`<div class="aviso ok">✓ ${num(x.insertadas)} casillas de <b>${nombreProceso(proceso)}</b> cargadas. Las demás elecciones se conservaron.</div>`));
+    } catch (e) { render($('#res', el), html`<div class="aviso mal">${e.message}</div>`); $('#subir', el).disabled = false; }
   };
 }
 

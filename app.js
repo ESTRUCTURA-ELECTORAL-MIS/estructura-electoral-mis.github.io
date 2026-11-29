@@ -22,7 +22,8 @@ window.addEventListener('sesion-vencida', async () => {
 
 function zonaTxt(u) {
   if (u.rol === 'admin') return 'Administrador · Todo el estado';
-  if (u.rol === 'distrito') return `Responsable · Distrito ${u.distrito}`;
+  if (u.rol === 'distrito') return `Responsable · Distrito local ${u.distrito}`;
+  if (u.rol === 'federal') return `Responsable · Distrito federal ${u.distrito_federal}`;
   const secs = u.secciones ? ` · Secc. ${u.secciones.split(',').slice(0, 4).join(', ')}${u.secciones.split(',').length > 4 ? '…' : ''}` : '';
   return `Distrito ${u.distrito}${u.municipio ? ' · ' + u.municipio : ''}${secs}`;
 }

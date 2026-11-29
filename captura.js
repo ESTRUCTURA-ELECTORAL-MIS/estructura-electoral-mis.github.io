@@ -6,6 +6,10 @@ import { pendientePut } from './store.js';
 import { api, llamar } from './api.js';
 import { sincronizar } from './sync.js';
 
+const NOMBRE_PROCESO = { '2024': 'Local 2023-2024', '2025': 'Judicial 2025' };
+const nombreProceso = (p) => NOMBRE_PROCESO[p] || 'Proceso ' + p;
+const procesoDe = (c) => c.proceso || (String(c.id || '').match(/^(\d{4})-\d{4}-/) || [])[1] || '2024';
+
 const ROLES = [
   ['firma', 'Firma', 'Solo firma'],
   ['RC', 'RC', 'Rep. de casilla'],
@@ -146,7 +150,8 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
     const cas = porSeccion.get(n);
     if (!cas) return { ok: false, msg: `La sección ${sec4(n)} no está en su zona asignada` };
     const c = cas[0];
-    return { ok: true, msg: `${c.municipio} · Distrito ${c.distrito} · ${cas.length} casilla${cas.length > 1 ? 's' : ''}`, casillas: cas };
+    const df = cas.find((x) => x.distrito_federal);
+    return { ok: true, msg: `${c.municipio} · Distrito local ${c.distrito}${df ? ' · Federal ' + df.distrito_federal : ''} · ${cas.length} casilla${cas.length > 1 ? 's' : ''}`, casillas: cas };
   }
 
   function pasoDatos() {
@@ -230,7 +235,12 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
 
   function pasoRol() {
     const inf = infoSeccion();
-    const cas = inf.casillas || [];
+    const todas = inf.casillas || [];
+    // Casillas de varios procesos electorales: el capturador elige de cuál
+    const procesos = [...new Set(todas.map(procesoDe))].sort();
+    if (s.casilla_id) s.proceso = procesoDe({ id: s.casilla_id });
+    if (!procesos.includes(s.proceso)) s.proceso = procesos.includes('2024') ? '2024' : procesos[0];
+    const cas = todas.filter((c) => procesoDe(c) === s.proceso);
     if (s.casilla_id && !cas.some((c) => c.id === s.casilla_id)) s.casilla_id = null;
     const necesitaCalidad = ['RC', 'RG', 'RP'].includes(s.rol);
     if (s.rol === 'RC' && !s.casilla_id) {
@@ -251,7 +261,9 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
           <button class="opcion ${s.calidad === 'suplente' ? 'sel' : ''}" data-cal="suplente">Suplente</button>
         </div>` : ''}
       ${s.rol === 'RC' ? html`
-        <h3>Casilla</h3>
+        ${procesos.length > 1 ? html`<h3>¿De qué elección es la casilla?</h3>
+        <div class="opciones" style="grid-template-columns:1fr 1fr">${procesos.map((p) => html`<button class="opcion ${s.proceso === p ? 'sel' : ''}" data-proc="${p}">${nombreProceso(p)}</button>`)}</div>` : ''}
+        <h3>Casilla${procesos.length > 1 ? html` <span class="small muted">(${nombreProceso(s.proceso)})</span>` : ''}</h3>
         <div class="casillas-lista">
           ${cas.map((c) => html`<button class="opcion casilla-op ${s.casilla_id === c.id ? 'sel' : ''}" data-cas="${c.id}">
             <b>${sec4(c.seccion)} ${c.tipo}${/^B/.test(c.tipo) ? ' · Básica' : ''}</b><small>${c.ubicacion || ''}${c.domicilio ? ' — ' + c.domicilio : ''}</small></button>`)}
@@ -269,6 +281,7 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
     const tel = () => { s.d.telefono = $('#tel', el).value; };
     $$('[data-rol]', el).forEach((b) => (b.onclick = () => { tel(); s.rol = b.dataset.rol; if (!['RC', 'RG', 'RP'].includes(s.rol)) s.calidad = ''; pasoRol(); }));
     $$('[data-cal]', el).forEach((b) => (b.onclick = () => { tel(); s.calidad = b.dataset.cal; pasoRol(); }));
+    $$('[data-proc]', el).forEach((b) => (b.onclick = () => { tel(); s.proceso = b.dataset.proc; s.casilla_id = null; pasoRol(); }));
     $$('[data-cas]', el).forEach((b) => (b.onclick = () => { tel(); s.casilla_id = b.dataset.cas; pasoRol(); }));
     $('#permiso', el).onchange = (e) => { s.permiso = e.target.checked; $('#permiso-l', el).classList.toggle('sel', s.permiso); };
     $('#atras', el).onclick = () => { tel(); pasoDatos(); };

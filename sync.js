@@ -25,7 +25,7 @@ export async function sincronizar() {
         const d = p.datos;
         const hist = (await kvGet('enviados')) || [];
         hist.unshift({ nombre: d.nombre, paterno: d.paterno, clave: d.clave, seccion: d.seccion, rol: d.rol, calidad: d.calidad,
-          casilla: d.casilla_id ? String(d.casilla_id).split('-')[1] : '', fecha: new Date().toISOString() });
+          casilla: d.casilla_id ? String(d.casilla_id).split('-').pop() : '', fecha: new Date().toISOString() });
         await kvSet('enviados', hist.slice(0, 50));
         enviados++;
       } catch (e) {

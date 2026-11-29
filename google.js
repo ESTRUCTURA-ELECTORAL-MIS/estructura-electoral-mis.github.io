@@ -35,7 +35,7 @@ export async function traducir(method, path, body, form) {
   if (seg[0] === 'registros' && seg.length === 2 && M === 'DELETE') return { accion: 'borrarRegistro', datos: { id: decodeURIComponent(seg[1]) } };
   if (seg[0] === 'panel') return { accion: 'panel', datos: { ...q, nivel: seg[1] }, respuesta: lista };
   if (p === '/catalogo/opciones') return { accion: 'opciones' };
-  if (p === '/catalogo' && M === 'POST') return { local: () => importarCatalogoExcel(form.get('archivo')) };
+  if (p === '/catalogo' && M === 'POST') return { local: () => importarCatalogoExcel(form.get('archivo'), form.get('proceso')) };
   if (p === '/usuarios' && M === 'GET') return { accion: 'usuarios', respuesta: (r) => r.lista || r };
   if (p === '/usuarios' && M === 'POST') return { accion: 'crearUsuario', datos: body };
   if (p === '/usuarios/importar') return { accion: 'importarUsuarios', datos: { csv: await form.get('archivo').text() } };
@@ -58,21 +58,21 @@ function cargarExcelJS() {
 }
 
 // Lee el Excel oficial en el navegador y lo manda a Google por partes
-export async function importarCatalogoExcel(archivo) {
+export async function importarCatalogoExcel(archivo, proceso = '2024') {
   const ExcelJS = await cargarExcelJS();
   const filas = await leerCatalogoExcel(ExcelJS, archivo);
   const PARTE = 1500;
   let r = null;
   for (let i = 0; i < filas.length; i += PARTE) {
-    r = await llamar('catalogoImportar', { filas: filas.slice(i, i + PARTE), ultimo: i + PARTE >= filas.length });
+    r = await llamar('catalogoImportar', { filas: filas.slice(i, i + PARTE), ultimo: i + PARTE >= filas.length, proceso });
   }
   return { ...r, insertadas: filas.length, errores: [] };
 }
 
 const COLUMNAS = ['Folio', 'Clave de elector', 'Apellido paterno', 'Apellido materno', 'Nombre(s)', 'CURP', 'Teléfono', 'Rol', 'Propietario/Suplente',
-  'Distrito', 'Municipio', 'Sección', 'Casilla', 'Casilla (sección-tipo)', 'Ubicación casilla', 'Domicilio casilla', 'Domicilio de la persona',
+  'Distrito local', 'Distrito federal', 'Municipio', 'Sección', 'Casilla', 'Casilla (sección-tipo)', 'Proceso de la casilla', 'Ubicación casilla', 'Domicilio casilla', 'Domicilio de la persona',
   'Capturador', 'Fecha de captura', 'Permiso'];
-const ANCHOS = [8, 22, 18, 18, 22, 22, 13, 8, 14, 8, 20, 8, 8, 14, 30, 40, 45, 18, 18, 8];
+const ANCHOS = [8, 22, 18, 18, 22, 22, 13, 8, 14, 8, 22, 20, 8, 8, 14, 22, 30, 40, 45, 18, 18, 8];
 
 function csvCell(v) {
   let s = v == null ? '' : String(v);

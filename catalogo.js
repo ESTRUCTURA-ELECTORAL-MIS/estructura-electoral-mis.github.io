@@ -14,6 +14,7 @@ function cellText(v) {
 
 export function detectarColumnas(headers) {
   const reglas = {
+    distrito_federal: [/^DISTRITO FEDERAL$/, /^DTTO\.? FEDERAL$/],
     distrito: [/^DISTRITO( LOCAL)?$/, /DISTRITO/],
     distrito_nombre: [/CABECERA/],
     municipio_num: [/^(ID|NUM|NO|CLAVE|CVE)[\s_.]*MUNICIPIO|MUNICIPIO[\s_.]*(ID|NUM)/],
@@ -36,7 +37,9 @@ export function detectarColumnas(headers) {
 }
 
 function normTipo(t) {
-  return norm(t).replace(/\s+/g, '').replace(/^BASICA$/, 'B1').replace(/^B$/, 'B1').replace(/^C$/, 'C1');
+  return norm(t).replace(/\s+/g, '').replace(/^BASICA$/, 'B1').replace(/^B$/, 'B1').replace(/^C$/, 'C1')
+    .replace(/^EXTRAORDINARIA(\d+)CONTIGUA(\d+)$/, 'E$1C$2').replace(/^CONTIGUA(\d+)$/, 'C$1')
+    .replace(/^EXTRAORDINARIA(\d+)$/, 'E$1').replace(/^ESPECIAL(\d+)$/, 'S$1');
 }
 
 export async function leerCatalogoExcel(ExcelJS, archivo) {
@@ -72,7 +75,9 @@ export async function leerCatalogoExcel(ExcelJS, archivo) {
     const seccion = parseInt(get(r, 'seccion').replace(/\D/g, ''), 10);
     const tipo = normTipo(get(r, 'tipo'));
     if (!distrito || !municipio || !seccion || !tipo) continue;
+    const dfm = get(r, 'distrito_federal').match(/^(\d+)\)?\s*(.*)$/);
     out.push({ distrito, distrito_nombre: norm(distrito_nombre), municipio, seccion, tipo,
+      distrito_federal: dfm ? parseInt(dfm[1], 10) : null, distrito_federal_nombre: dfm ? norm(dfm[2]) : '',
       domicilio: get(r, 'domicilio'), ubicacion: get(r, 'ubicacion'), referencia: get(r, 'referencia') });
     prev = { distrito, distrito_nombre, municipio };
   }
