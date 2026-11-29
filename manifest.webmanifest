@@ -1,7 +1,7 @@
 {
-  "name": "Sistema Electoral Michoacán",
-  "short_name": "Electoral",
-  "description": "Captura de firmas y representantes de casilla",
+  "name": "Estructura Electoral MIS",
+  "short_name": "Estructura MIS",
+  "description": "Estructura Electoral MIS: captura de firmas y representantes de casilla",
   "lang": "es-MX",
   "start_url": "./",
   "scope": "./",

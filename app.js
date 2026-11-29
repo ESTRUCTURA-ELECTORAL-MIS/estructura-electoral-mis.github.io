@@ -92,7 +92,7 @@ function pantallaLogin() {
   }
   render(app, html`<main style="max-width:420px">
     <img class="login-logo" src="icon.svg" alt="">
-    <h1 class="centro">Sistema Electoral</h1>
+    <h1 class="centro">Estructura Electoral MIS</h1>
     <p class="centro muted">Michoacán · Acceso solo para personal autorizado</p>
     <form class="tarjeta" id="f">
       <label class="campo"><span>Usuario</span><input type="text" name="u" autocomplete="username" autocapitalize="none" required></label>

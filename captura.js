@@ -3,7 +3,7 @@ import { html, raw, render, $, $$, toast, sec4, uuid } from './ui.js';
 import { parseINE, claveValida, curpValida, RE_CURP } from './ine.js';
 import { leerImagen, comprimir } from './ocr.js';
 import { pendientePut } from './store.js';
-import { api } from './api.js';
+import { api, llamar } from './api.js';
 import { sincronizar } from './sync.js';
 
 const ROLES = [
@@ -56,8 +56,9 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
       if (!f) return;
       try {
         const blob = await comprimir(f);
-        if (esFrente) { if (s.frenteURL) URL.revokeObjectURL(s.frenteURL); s.frente = blob; s.frenteURL = URL.createObjectURL(blob); }
-        else { if (s.reversoURL) URL.revokeObjectURL(s.reversoURL); s.reverso = blob; s.reversoURL = URL.createObjectURL(blob); }
+        // Se guarda la foto original (alta resolución) solo en memoria para leerla mejor; se envía la versión reducida
+        if (esFrente) { if (s.frenteURL) URL.revokeObjectURL(s.frenteURL); s.frente = blob; s.frenteOrig = f; s.frenteURL = URL.createObjectURL(blob); }
+        else { if (s.reversoURL) URL.revokeObjectURL(s.reversoURL); s.reverso = blob; s.reversoOrig = f; s.reversoURL = URL.createObjectURL(blob); }
         s.leido = false;
         pasoFoto(lado);
       } catch { toast('No se pudo abrir la foto. Intente de nuevo.', 'mal'); }
@@ -84,21 +85,41 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
     const prog = (base) => (p) => { const i = $('#prog', el); if (i) i.style.width = Math.round((base + p * 50)) + '%'; };
     try {
       const etapa = () => $('#etapa', el);
-      if (etapa()) etapa().textContent = 'Leyendo el frente…';
-      const tf = await leerImagen(s.frente, prog(0));
-      if (cancelado) return;
-      if (etapa()) etapa().textContent = 'Leyendo el reverso…';
-      const tr = s.reverso ? await leerImagen(s.reverso, prog(50)) : '';
-      if (cancelado) return;
-      let r = parseINE(tf, tr);
-      // Si algo no quedó claro, segunda lectura de la foto original y se combinan ambas
-      const dudosa = !r.clave || !r.seccion || !curpValida(r.curp) || r.avisos.length;
-      if (dudosa && !cancelado) {
-        if (etapa()) etapa().textContent = 'Revisando otra vez para mayor precisión…';
-        const tf2 = await leerImagen(s.frente, null, false);
+      const fOrig = s.frenteOrig || s.frente, rOrig = s.reversoOrig || s.reverso;
+      const buena = (x) => x && x.clave && x.seccion;
+      let gF = '', gR = '', r = null;
+      // 1) Con internet: lector de Google (mucho más preciso con fotos reales)
+      if (navigator.onLine) {
+        if (etapa()) etapa().textContent = 'Leyendo con Google…';
+        const i = $('#prog', el); if (i) i.style.width = '35%';
+        try {
+          const [bf, br] = await Promise.all([comprimir(fOrig, 2000, 0.85).then(aBase64), rOrig ? comprimir(rOrig, 2000, 0.85).then(aBase64) : '']);
+          const g = await conLimite(llamar('leerINE', { frente: bf, reverso: br }), 60000);
+          gF = g.frente || ''; gR = g.reverso || '';
+          r = parseINE(gF, gR);
+        } catch (e) { console.warn('Lector de Google no disponible:', e.message); }
         if (cancelado) return;
-        r = parseINE(tf + '\n' + tf2, tr);
       }
+      // 2) Sin internet o si faltó algo: lector del celular, y se combinan ambas lecturas
+      if (!buena(r)) try {
+        if (etapa()) etapa().textContent = navigator.onLine ? 'Revisando con el lector del celular…' : 'Leyendo el frente (sin internet)…';
+        const tf = await conLimite(leerImagen(fOrig, prog(0)), 120000);
+        if (cancelado) return;
+        if (etapa()) etapa().textContent = 'Leyendo el reverso…';
+        const tr = rOrig ? await conLimite(leerImagen(rOrig, prog(50)), 120000) : '';
+        if (cancelado) return;
+        r = parseINE([gF, tf].join('\n'), [gR, tr].join('\n'));
+        if (!buena(r) && !cancelado) {
+          if (etapa()) etapa().textContent = 'Revisando otra vez para mayor precisión…';
+          const tf2 = await conLimite(leerImagen(fOrig, null, false), 120000);
+          if (cancelado) return;
+          r = parseINE([gF, tf, tf2].join('\n'), [gR, tr].join('\n'));
+        }
+      } catch (e) {
+        if (!r) throw e; // si Google ya leyó algo, se conserva
+        console.warn('Lector del celular falló:', e.message);
+      }
+      if (!r) r = parseINE('', '');
       for (const k of ['nombre', 'paterno', 'materno', 'clave', 'curp', 'seccion', 'domicilio']) if (r[k]) s.d[k] = r[k];
       s.avisos = r.avisos;
       const faltan = ['clave', 'seccion'].filter((k) => !r[k]);
@@ -110,6 +131,13 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
     }
     s.leido = true;
     pasoDatos();
+  }
+
+  function aBase64(blob) {
+    return new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1] || ''); fr.onerror = () => rej(fr.error); fr.readAsDataURL(blob); });
+  }
+  function conLimite(promesa, ms) {
+    return Promise.race([promesa, new Promise((_, rej) => setTimeout(() => rej(new Error('tardó demasiado')), ms))]);
   }
 
   function infoSeccion() {

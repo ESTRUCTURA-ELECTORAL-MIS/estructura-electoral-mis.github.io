@@ -59,7 +59,7 @@ export async function comprimir(blob, max = 1400, calidad = 0.78) {
 // Escala de grises + contraste para que el OCR lea mejor
 async function preparar(blob) {
   const img = await cargarImagen(blob);
-  const k = Math.min(2, 1800 / Math.max(img.width, img.height));
+  const k = Math.min(2, 2400 / Math.max(img.width, img.height)); // resolución alta: letras más legibles
   const c = document.createElement('canvas');
   c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
   const ctx = c.getContext('2d', { willReadFrequently: true });
