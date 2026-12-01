@@ -1,6 +1,6 @@
 // Service worker: permite abrir la app y capturar sin internet.
 // Los datos nunca pasan por aquí: van directo a Google (otro dominio) y no se guardan en caché.
-const VERSION = 'g5';
+const VERSION = 'g6';
 const SHELL = `shell-${VERSION}`;
 const VENDOR = 'vendor-v2';
 const ARCHIVOS = [
@@ -8,6 +8,7 @@ const ARCHIVOS = [
   'app.js', 'api.js', 'config.js', 'google.js', 'store.js', 'ui.js', 'sync.js', 'ocr.js', 'ine.js',
   'captura.js', 'admin.js', 'compromiso.js', 'catalogo.js',
 ];
+let redLentaHasta = 0;
 const LECTOR = [
   'tesseract.min.js', 'worker.min.js',
   'tesseract-core-simd-lstm.wasm.js', 'tesseract-core-lstm.wasm.js',
@@ -46,21 +47,25 @@ self.addEventListener('fetch', (e) => {
     }));
     return;
   }
-  if (e.request.mode === 'navigate') {
-    e.respondWith(fetch(e.request).catch(() => caches.match(new URL('index.html', self.registration.scope).href)));
-    return;
-  }
-  // Primero la red (para recibir actualizaciones), si no hay señal, la copia guardada
+  // Red primero, pero con límite de tiempo: con señal muy débil no se queda en blanco,
+  // abre la copia guardada y la actualiza en segundo plano cuando la red responda.
+  const esPagina = e.request.mode === 'navigate';
+  if (esPagina && navigator.onLine === false) redLentaHasta = Date.now() + 60000;
+  const claveCache = esPagina ? new URL('index.html', self.registration.scope).href : e.request;
   e.respondWith((async () => {
     const c = await caches.open(SHELL);
+    const guardada = await c.match(claveCache, { ignoreSearch: true });
+    const red = fetch(e.request).then((r) => { if (r.ok && !esPagina) c.put(e.request, r.clone()); if (r.ok && esPagina) c.put(claveCache, r.clone()); return r; });
+    if (!guardada) return red; // primera vez: hay que esperar a la red
+    e.waitUntil(red.catch(() => {})); // que termine de actualizar la copia aunque ya se mostró la guardada
+    if (Date.now() < redLentaHasta) return guardada; // ya sabemos que la red está lenta: no esperar
+    const limite = new Promise((res) => setTimeout(() => res(null), esPagina ? 3500 : 4000));
     try {
-      const r = await fetch(e.request);
-      if (r.ok) c.put(e.request, r.clone());
-      return r;
+      const r = await Promise.race([red, limite]);
+      if (!r) redLentaHasta = Date.now() + 60000; // la red no respondió a tiempo: el resto, de la copia
+      return r || guardada;
     } catch {
-      const m = await c.match(e.request, { ignoreSearch: true });
-      if (m) return m;
-      throw new Error('sin conexión');
+      return guardada;
     }
   })());
 });
