@@ -240,6 +240,7 @@ function detalleRegistro(x, ctx, recargar) {
     <p class="small muted">CURP: ${x.curp || '—'}<br>Domicilio: ${x.domicilio || '—'}<br>Sección ${sec4(x.seccion)} · ${x.municipio} · Distrito local ${x.distrito}${x.distrito_federal ? ' · Distrito federal ' + x.distrito_federal + ' ' + x.distrito_federal_nombre : ''}<br>
       Capturó: ${x.capturador} · ${fecha(x.capturado_at)}</p>
     ${x.tiene_fotos ? html`<div class="fotos-dlg" id="fotos"><button class="btn" id="ver-fotos">Ver fotos de la INE</button></div>` : html`<p class="small muted">Sin fotos</p>`}
+    ${esAdmin(ctx) && x.carpeta ? html`<p><a class="btn chico" href="${x.carpeta}" target="_blank" rel="noopener">📁 Abrir expediente en Google Drive</a></p>` : ''}
     <hr style="border:0;border-top:1px solid var(--borde);margin:16px 0">
     <label class="campo"><span>Rol</span><select id="e-rol">${Object.entries(ROL_TXT).map(([k, v]) => html`<option value="${k}" ${x.rol === k ? 'selected' : ''}>${v}</option>`)}</select></label>
     <label class="campo"><span>Propietario / suplente</span><select id="e-cal"><option value="">—</option>
