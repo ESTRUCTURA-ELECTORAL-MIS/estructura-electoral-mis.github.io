@@ -1,7 +1,7 @@
-// Publicación en Cloudflare: la app (archivos) + un puente /api/exec hacia Google Apps Script
+// Publicación en Cloudflare: la app (archivos) + el servidor con su base de datos (Durable Object con SQLite, plan gratis)
 {
   "name": "app",
-  "main": "worker.js",
+  "main": "servidor/index.js",
   "compatibility_date": "2025-11-01",
   "workers_dev": true,
   "assets": {
@@ -9,5 +9,10 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": { "bindings": [{ "name": "BASE", "class_name": "Base" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Base"] }],
+  "vars": {
+    "GOOGLE_URL": "https://script.google.com/macros/s/AKfycbyUQC2iGjUgYfRQv9ZcZ8V1Y15NRO-cKgA7-A1ho0eErgPAfQC2FcHZ5B-ZvCJbyfdx/exec"
   }
 }

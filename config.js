@@ -1,4 +1,6 @@
-// En Cloudflare la app habla con su propio puente (/api/exec), que reenvía a Google.
-// En cualquier otro lugar (por ejemplo GitHub Pages) habla directo con Google.
-const GOOGLE = 'https://script.google.com/macros/s/AKfycbyUQC2iGjUgYfRQv9ZcZ8V1Y15NRO-cKgA7-A1ho0eErgPAfQC2FcHZ5B-ZvCJbyfdx/exec';
-export const API_URL = /\.workers\.dev$/.test(location.hostname) ? new URL('/api/exec', location.origin).href : GOOGLE;
+// El sistema vive en Cloudflare: la app y su servidor (/api/exec) están en la misma dirección.
+export const NUEVA_DIRECCION = 'https://app.estructura-electoral-mis.workers.dev';
+// La dirección vieja (GitHub Pages) manda a la nueva
+if (/github\.io$/.test(location.hostname)) location.replace(NUEVA_DIRECCION + '/');
+export const API_URL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) || /\.workers\.dev$/.test(location.hostname)
+  ? new URL('/api/exec', location.origin).href : NUEVA_DIRECCION + '/api/exec';

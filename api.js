@@ -27,11 +27,11 @@ export async function llamar(accion, datos = {}) {
       body: JSON.stringify({ accion, token, datos }), redirect: 'follow', signal: ctrl.signal });
   } catch (e) {
     clearTimeout(limite);
-    if (ctrl.signal.aborted) throw new ApiError('Google tardó demasiado en responder. Intente de nuevo en un momento.', 504, 'LENTO');
+    if (ctrl.signal.aborted) throw new ApiError('El servidor tardó demasiado en responder. Intente de nuevo en un momento.', 504, 'LENTO');
     throw new ApiError('Sin conexión a internet', 0, 'OFFLINE');
   }
   let data;
-  try { data = await res.json(); } catch { clearTimeout(limite); throw new ApiError(ctrl.signal.aborted ? 'Google tardó demasiado en responder. Intente de nuevo en un momento.' : 'Google no respondió bien. Intente de nuevo.', 502); }
+  try { data = await res.json(); } catch { clearTimeout(limite); throw new ApiError(ctrl.signal.aborted ? 'El servidor tardó demasiado en responder. Intente de nuevo en un momento.' : 'El servidor no respondió bien. Intente de nuevo.', 502); }
   clearTimeout(limite);
   if (!data.ok) {
     const e = new ApiError(data.error || 'Error', data.status || 500, data.code);

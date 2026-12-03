@@ -1,0 +1,837 @@
+// Estructura Electoral del MIS — servidor en Cloudflare
+// - Los datos (usuarios, registros, casillas, panel) viven en una base SQLite dentro de un Durable Object: rápido y consistente.
+// - Google (Apps Script) conserva los expedientes con fotos de INE y una copia de cada registro en la Hoja (se envía en segundo plano).
+import { DurableObject } from 'cloudflare:workers';
+
+const cabeceras = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+const respuesta = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: cabeceras });
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    if (url.pathname === '/api/exec') {
+      if (req.method !== 'POST') return respuesta({ ok: false, status: 405, error: 'Método no permitido' }, 405);
+      const base = env.BASE.get(env.BASE.idFromName('principal'));
+      return base.fetch(req); // el cuerpo pasa directo, sin procesarlo aquí
+    }
+    return env.ASSETS.fetch(req);
+  },
+};
+
+// ---------------------------------------------------------------------------------------------
+const ROLES = ['firma', 'RC', 'RG', 'RP', 'apoyo'];
+const RE_CLAVE = /^[A-Z]{6}\d{8}[HMX]\d{3}$/;
+const RE_CURP = /^[A-Z][AEIOUX][A-Z]{2}\d{6}[HMX][A-Z]{2}[B-DF-HJ-NP-TV-Z]{3}[A-Z\d]\d$/;
+const PROCESOS = { 2024: 'Proceso Local 2023-2024', 2025: 'Elección Judicial 2025', 2027: 'Proceso Electoral 2026-2027' };
+const DIAS_SESION = 30;
+const MX_OFFSET = 6 * 3600 * 1000; // Michoacán: UTC-6 todo el año
+
+function fallo(status, msg, code) { const e = new Error(msg); e.status = status; e.code = code; return e; }
+const ahora = () => new Date().toISOString();
+const diaMX = (iso) => { const t = Date.parse(iso); return isNaN(t) ? '' : new Date(t - MX_OFFSET).toISOString().slice(0, 10); };
+const hoyMX = () => new Date(Date.now() - MX_OFFSET).toISOString().slice(0, 10);
+const limpio = (s, max = 200) => String(s == null ? '' : s).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
+const mayus = (s, max) => limpio(s, max).toUpperCase();
+const soloTel = (s) => String(s || '').replace(/\D/g, '').slice(-10);
+const sec4 = (n) => String(n).padStart(4, '0');
+const norm = (s) => String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
+const procesoDeId = (id) => { const m = String(id || '').match(/^(\d{4})-\d{4}-/); return m ? m[1] : '2024'; };
+const tipoDeId = (id) => (id ? String(id).split('-').pop() : '');
+const seccionDeId = (id) => { const p = String(id || '').split('-'); return p.length > 1 ? p[p.length - 2] : ''; };
+const listaSecciones = (s) => String(s || '').replace(/[^\d,]/g, ',').split(',').filter(Boolean).map((x) => parseInt(x, 10)).filter((n) => n > 0).join(',');
+const seccionesDe = (u) => String(u.secciones || '').split(/[,\s;]+/).map((x) => parseInt(x, 10)).filter((n) => n > 0);
+function curpDigito(c17) {
+  const dic = '0123456789ABCDEFGHIJKLMNÑOPQRSTUVWXYZ'; let s = 0;
+  for (let i = 0; i < 17; i++) s += dic.indexOf(c17[i]) * (18 - i);
+  const d = 10 - (s % 10); return d === 10 ? '0' : String(d);
+}
+const curpValida = (c) => RE_CURP.test(c || '') && curpDigito(c.slice(0, 17)) === c[17];
+
+const enc = new TextEncoder();
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_');
+async function sha256hex(s) { return hex(await crypto.subtle.digest('SHA-256', enc.encode(s))); }
+// Mismo método que se usaba en Google, para que las contraseñas actuales sigan sirviendo
+async function hashPass(pass, sal) { let h = sal + '|' + pass; for (let i = 0; i < 200; i++) h = await sha256hex(h + sal); return h; }
+function passAleatoria() {
+  const a = 'abcdefghjkmnpqrstuvwxyz23456789'; const r = crypto.getRandomValues(new Uint8Array(10));
+  return [...r].map((b) => a[b % a.length]).join('');
+}
+
+// ---------------------------------------------------------------------------------------------
+export class Base extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    ctx.blockConcurrencyWhile(async () => this.crearTablas());
+  }
+
+  q(s, ...p) { return this.sql.exec(s, ...p).toArray(); }
+  uno(s, ...p) { return this.q(s, ...p)[0] || null; }
+  run(s, ...p) { this.sql.exec(s, ...p); }
+
+  crearTablas() {
+    this.sql.exec(`
+CREATE TABLE IF NOT EXISTS usuarios (id INTEGER PRIMARY KEY AUTOINCREMENT, usuario TEXT NOT NULL UNIQUE COLLATE NOCASE, hash TEXT NOT NULL, sal TEXT NOT NULL,
+  nombre TEXT DEFAULT '', telefono TEXT DEFAULT '', rol TEXT NOT NULL, distrito INTEGER, municipio TEXT DEFAULT '', secciones TEXT DEFAULT '',
+  distrito_federal INTEGER, activo INTEGER DEFAULT 1, tv INTEGER DEFAULT 0, debe_cambiar INTEGER DEFAULT 1, acepto_compromiso TEXT DEFAULT '',
+  ultimo_acceso TEXT DEFAULT '', creado TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS casillas (id TEXT PRIMARY KEY, proceso TEXT NOT NULL, distrito INTEGER, distrito_nombre TEXT DEFAULT '', municipio TEXT,
+  seccion INTEGER, tipo TEXT, domicilio TEXT DEFAULT '', ubicacion TEXT DEFAULT '', referencia TEXT DEFAULT '', distrito_federal INTEGER DEFAULT 0, df_nombre TEXT DEFAULT '');
+CREATE INDEX IF NOT EXISTS ix_cas_sec ON casillas(seccion);
+CREATE INDEX IF NOT EXISTS ix_cas_proc ON casillas(proceso, distrito, municipio, seccion);
+CREATE TABLE IF NOT EXISTS secciones (seccion INTEGER PRIMARY KEY, distrito INTEGER, distrito_nombre TEXT, municipio TEXT, distrito_federal INTEGER, df_nombre TEXT);
+CREATE TABLE IF NOT EXISTS cas_seccion (proceso TEXT, seccion INTEGER, distrito INTEGER, distrito_nombre TEXT, municipio TEXT, distrito_federal INTEGER, df_nombre TEXT,
+  casillas INTEGER, PRIMARY KEY (proceso, seccion));
+CREATE TABLE IF NOT EXISTS registros (folio INTEGER PRIMARY KEY AUTOINCREMENT, uuid TEXT NOT NULL UNIQUE, clave TEXT NOT NULL UNIQUE, seccion INTEGER, distrito INTEGER,
+  municipio TEXT, distrito_federal INTEGER DEFAULT 0, rol TEXT, calidad TEXT DEFAULT '', casilla_id TEXT DEFAULT '', capturador_id INTEGER, capturador TEXT,
+  creado TEXT, creado_dia TEXT, capturado TEXT, nombre TEXT, paterno TEXT DEFAULT '', materno TEXT DEFAULT '', curp TEXT DEFAULT '', domicilio TEXT DEFAULT '',
+  telefono TEXT DEFAULT '', permiso TEXT DEFAULT 'SÍ', foto_frente TEXT DEFAULT '', foto_reverso TEXT DEFAULT '', carpeta TEXT DEFAULT '', actualizado TEXT DEFAULT '');
+CREATE INDEX IF NOT EXISTS ix_reg_cap ON registros(capturador_id, folio);
+CREATE INDEX IF NOT EXISTS ix_reg_zona ON registros(distrito, municipio, seccion);
+CREATE INDEX IF NOT EXISTS ix_reg_df ON registros(distrito_federal);
+CREATE INDEX IF NOT EXISTS ix_reg_cas ON registros(casilla_id);
+CREATE TABLE IF NOT EXISTS agg_seccion (seccion INTEGER PRIMARY KEY, distrito INTEGER, municipio TEXT, distrito_federal INTEGER,
+  registros INTEGER DEFAULT 0, rc INTEGER DEFAULT 0, rg INTEGER DEFAULT 0, rp INTEGER DEFAULT 0, firma INTEGER DEFAULT 0, apoyo INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS agg_capturador (capturador_id INTEGER PRIMARY KEY, registros INTEGER DEFAULT 0, rc INTEGER DEFAULT 0, ultimo TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS agg_dia (dia TEXT, seccion INTEGER, capturador_id INTEGER, distrito INTEGER, municipio TEXT, distrito_federal INTEGER, n INTEGER DEFAULT 0,
+  PRIMARY KEY (dia, seccion, capturador_id));
+CREATE TABLE IF NOT EXISTS agg_casilla (casilla_id TEXT PRIMARY KEY, proceso TEXT, seccion INTEGER, prop INTEGER DEFAULT 0, sup INTEGER DEFAULT 0, n INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS rc_seccion (proceso TEXT, seccion INTEGER, con_rc INTEGER DEFAULT 0, completas INTEGER DEFAULT 0, PRIMARY KEY (proceso, seccion));
+CREATE TABLE IF NOT EXISTS bitacora (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT, usuario TEXT, accion TEXT, detalle TEXT);
+CREATE TABLE IF NOT EXISTS fallos (usuario TEXT PRIMARY KEY, n INTEGER, hasta INTEGER);
+CREATE TABLE IF NOT EXISTS tareas (id INTEGER PRIMARY KEY AUTOINCREMENT, tipo TEXT, uuid TEXT, datos TEXT, intentos INTEGER DEFAULT 0, proximo INTEGER DEFAULT 0, error TEXT DEFAULT '');
+CREATE INDEX IF NOT EXISTS ix_tareas ON tareas(proximo, id);
+`);
+  }
+
+  // ------------------------------------------------------------------ entrada
+  async fetch(req) {
+    let res;
+    try {
+      const body = await req.json();
+      res = await this.manejar(body || {});
+      if (res && res.ok === undefined) res.ok = true;
+    } catch (e) {
+      if (!e.status) console.error(e && e.stack);
+      res = { ok: false, status: e.status || 500, error: e.status ? e.message : 'Error del servidor: ' + (e && e.message), code: e.code };
+    }
+    return respuesta(res);
+  }
+
+  async manejar(req) {
+    const a = String(req.accion || '');
+    const d = req.datos || {};
+    if (a.startsWith('mig_')) return this.migracion(a, d);
+    if (a === 'login') return this.login(d);
+    const u = await this.autenticar(req.token);
+    const fn = this.acciones()[a];
+    if (!fn) throw fallo(404, 'Acción desconocida');
+    if (!fn.libre) {
+      if (!u.acepto_compromiso) throw fallo(403, 'Debe aceptar la carta compromiso', 'COMPROMISO');
+      if (u.debe_cambiar) throw fallo(403, 'Debe cambiar su contraseña', 'PASSWORD');
+    }
+    if (fn.roles && !fn.roles.includes(u.rol)) throw fallo(403, 'No tiene permiso');
+    return fn.f(u, d);
+  }
+
+  acciones() {
+    const R = ['admin', 'distrito', 'federal'];
+    return {
+      me: { libre: true, f: (u) => ({ user: this.publico(u) }) },
+      compromiso: { libre: true, f: (u, d) => this.compromiso(u, d) },
+      password: { libre: true, f: (u, d) => this.password(u, d) },
+      bootstrap: { f: (u) => this.bootstrap(u) },
+      opciones: { roles: R, f: (u) => this.opciones(u) },
+      catalogoImportar: { roles: ['admin'], f: (u, d) => this.catalogoImportar(u, d) },
+      existe: { f: (u, d) => { const c = mayus(d.clave, 18); return { existe: RE_CLAVE.test(c) && !!this.uno('SELECT 1 x FROM registros WHERE clave = ?', c) }; } },
+      guardar: { f: (u, d) => this.guardar(u, d) },
+      registros: { f: (u, d) => this.registros(u, d) },
+      foto: { f: (u, d) => this.foto(u, d) },
+      editarRegistro: { roles: R, f: (u, d) => this.editarRegistro(u, d) },
+      borrarRegistro: { roles: ['admin'], f: (u, d) => this.borrarRegistro(u, d) },
+      misNumeros: { f: (u) => this.misNumeros(u) },
+      panel: { roles: R, f: (u, d) => this.panel(u, d) },
+      exportar: { roles: R, f: (u, d) => this.exportar(u, d) },
+      usuarios: { roles: R, f: (u) => this.listaUsuarios(u) },
+      crearUsuario: { roles: R, f: async (u, d) => { const r = await this.crearUsuario(u, d); this.bitacora(u, 'crear_usuario', r.username); r.status = 201; return r; } },
+      importarUsuarios: { roles: R, f: (u, d) => this.importarUsuarios(u, d) },
+      editarUsuario: { roles: R, f: (u, d) => this.editarUsuario(u, d) },
+      borrarUsuario: { roles: R, f: (u, d) => this.borrarUsuario(u, d) },
+      resetUsuario: { roles: R, f: (u, d) => this.resetUsuario(u, d) },
+      bitacora: { roles: ['admin'], f: () => ({ lista: this.q('SELECT fecha ts, usuario username, accion, detalle FROM bitacora ORDER BY id DESC LIMIT 300').map((b) => ({ ...b, ip: '' })) }) },
+      leerINE: { f: (u, d) => this.google('int_leerINE', { frente: d.frente, reverso: d.reverso }) },
+      pendientesGoogle: { roles: ['admin'], f: () => ({ pendientes: this.uno('SELECT COUNT(*) n FROM tareas').n }) },
+    };
+  }
+
+  bitacora(u, accion, detalle) {
+    try {
+      this.run('INSERT INTO bitacora (fecha, usuario, accion, detalle) VALUES (?,?,?,?)', ahora(), u ? u.usuario : '', accion, detalle ? String(detalle).slice(0, 300) : '');
+      if (Math.random() < 0.01) this.run('DELETE FROM bitacora WHERE id < (SELECT MAX(id) - 5000 FROM bitacora)');
+    } catch (e) { /* */ }
+  }
+
+  // ------------------------------------------------------------------ sesión
+  async firmar(obj) {
+    const p = b64url(enc.encode(JSON.stringify(obj)));
+    const key = await crypto.subtle.importKey('raw', enc.encode(this.env.SECRETO_SESION), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    return p + '.' + b64url(await crypto.subtle.sign('HMAC', key, enc.encode(p)));
+  }
+  async autenticar(token) {
+    const partes = String(token || '').split('.');
+    if (partes.length !== 2) throw fallo(401, 'Inicie sesión');
+    const key = await crypto.subtle.importKey('raw', enc.encode(this.env.SECRETO_SESION), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    if (b64url(await crypto.subtle.sign('HMAC', key, enc.encode(partes[0]))) !== partes[1]) throw fallo(401, 'Sesión no válida. Vuelva a entrar.');
+    let d;
+    try { d = JSON.parse(atob(partes[0].replace(/-/g, '+').replace(/_/g, '/'))); } catch { throw fallo(401, 'Sesión no válida. Vuelva a entrar.'); }
+    if (d.exp < Date.now()) throw fallo(401, 'Sesión vencida. Vuelva a entrar.');
+    const u = this.usuario(d.uid);
+    if (!u || !u.activo || u.tv !== d.tv) throw fallo(401, 'Sesión no válida. Vuelva a entrar.');
+    return u;
+  }
+  tokenPara(u) { return this.firmar({ uid: u.id, tv: u.tv, exp: Date.now() + DIAS_SESION * 86400000 }); }
+  usuario(id) {
+    const r = this.uno('SELECT * FROM usuarios WHERE id = ?', Number(id));
+    return r ? this.normUsuario(r) : null;
+  }
+  normUsuario(r) {
+    return { ...r, distrito: r.distrito == null || r.distrito === '' ? null : Number(r.distrito), distrito_federal: Number(r.distrito_federal) || null,
+      municipio: r.municipio || '', secciones: r.secciones || '', activo: Number(r.activo) === 1, tv: Number(r.tv) || 0,
+      debe_cambiar: Number(r.debe_cambiar) === 1, acepto_compromiso: !!r.acepto_compromiso };
+  }
+  publico(u) {
+    return { id: u.id, username: u.usuario, nombre: u.nombre, rol: u.rol, distrito: u.distrito, municipio: u.municipio || null, distrito_federal: u.distrito_federal || null,
+      secciones: u.secciones || '', debe_cambiar_pass: u.debe_cambiar, acepto_compromiso: u.acepto_compromiso };
+  }
+
+  async login(d) {
+    const usuario = String(d.username || '').trim().toLowerCase();
+    const f = this.uno('SELECT n, hasta FROM fallos WHERE usuario = ?', usuario);
+    if (f && f.n >= 10 && f.hasta > Date.now()) throw fallo(429, 'Demasiados intentos. Espere 15 minutos.');
+    const r = this.uno('SELECT * FROM usuarios WHERE usuario = ?', usuario);
+    if (!r || Number(r.activo) !== 1 || (await hashPass(String(d.password || ''), String(r.sal))) !== String(r.hash)) {
+      const n = f && f.hasta > Date.now() ? f.n + 1 : 1;
+      this.run('INSERT OR REPLACE INTO fallos (usuario, n, hasta) VALUES (?,?,?)', usuario, n, Date.now() + 15 * 60000);
+      this.bitacora({ usuario }, 'login_fallido');
+      throw fallo(401, 'Usuario o contraseña incorrectos');
+    }
+    this.run('DELETE FROM fallos WHERE usuario = ?', usuario);
+    this.run('UPDATE usuarios SET ultimo_acceso = ? WHERE id = ?', ahora(), r.id);
+    const u = this.usuario(r.id);
+    this.bitacora(u, 'login');
+    return { token: await this.tokenPara(u), user: this.publico(u) };
+  }
+  compromiso(u, d) {
+    if (d.acepto !== true) throw fallo(400, 'Debe marcar que acepta');
+    this.run('UPDATE usuarios SET acepto_compromiso = ? WHERE id = ?', ahora(), u.id);
+    this.bitacora(u, 'acepto_compromiso');
+    return { user: this.publico(this.usuario(u.id)) };
+  }
+  async password(u, d) {
+    if ((await hashPass(String(d.actual || ''), u.sal)) !== u.hash) throw fallo(400, 'La contraseña actual no es correcta');
+    if (String(d.nueva || '').length < 8) throw fallo(400, 'La nueva contraseña debe tener al menos 8 caracteres');
+    const sal = crypto.randomUUID();
+    this.run('UPDATE usuarios SET hash = ?, sal = ?, debe_cambiar = 0, tv = tv + 1 WHERE id = ?', await hashPass(String(d.nueva), sal), sal, u.id);
+    this.bitacora(u, 'cambio_password');
+    const nu = this.usuario(u.id);
+    return { token: await this.tokenPara(nu), user: this.publico(nu) };
+  }
+
+  // ------------------------------------------------------------------ alcance
+  // Filtro SQL de la zona que puede ver cada usuario (tablas con columnas distrito, municipio, seccion, distrito_federal)
+  alcance(u, a = '') {
+    if (u.rol === 'admin') return { w: '1=1', p: [] };
+    if (u.rol === 'federal') return { w: `${a}distrito_federal = ?`, p: [u.distrito_federal || -1] };
+    if (u.rol === 'distrito') return { w: `${a}distrito = ?`, p: [u.distrito ?? -1] };
+    const w = [`${a}distrito = ?`]; const p = [u.distrito ?? -1];
+    if (u.municipio) { w.push(`${a}municipio = ?`); p.push(u.municipio); }
+    const s = seccionesDe(u);
+    if (s.length) { w.push(`${a}seccion IN (${s.map(() => '?').join(',')})`); p.push(...s); }
+    return { w: w.join(' AND '), p };
+  }
+  alcanceRegistros(u, a = 'r.') { return u.rol === 'capturador' ? { w: `${a}capturador_id = ?`, p: [u.id] } : this.alcance(u, a); }
+  enAlcance(u, x) {
+    if (u.rol === 'admin') return true;
+    if (u.rol === 'federal') return Number(x.distrito_federal) === Number(u.distrito_federal);
+    if (Number(x.distrito) !== Number(u.distrito)) return false;
+    if (u.rol === 'distrito') return true;
+    if (u.municipio && String(x.municipio) !== u.municipio) return false;
+    const s = seccionesDe(u);
+    return !s.length || s.includes(Number(x.seccion));
+  }
+  capturadorEnFederal(x, df) {
+    return !!this.uno("SELECT 1 x FROM secciones WHERE distrito_federal = ? AND distrito = ? AND (? = '' OR municipio = ?) LIMIT 1", Number(df), Number(x.distrito), x.municipio || '', x.municipio || '');
+  }
+
+  // ------------------------------------------------------------------ catálogo
+  resumenCatalogo(proceso) {
+    const w = proceso ? 'WHERE proceso = ?' : ''; const p = proceso ? [String(proceso)] : [];
+    const r = this.uno(`SELECT COALESCE(SUM(casillas),0) casillas, COUNT(DISTINCT seccion) secciones, COUNT(DISTINCT municipio) municipios, COUNT(DISTINCT distrito) distritos FROM cas_seccion ${w}`, ...p);
+    r.procesos = this.q(`SELECT proceso, SUM(casillas) casillas FROM cas_seccion ${w} GROUP BY proceso ORDER BY proceso`, ...p)
+      .map((x) => ({ proceso: x.proceso, nombre: PROCESOS[x.proceso] || 'Proceso ' + x.proceso, casillas: x.casillas }));
+    return r;
+  }
+  bootstrap(u) {
+    const f = this.alcance(u);
+    const casillas = this.q(`SELECT id, distrito, distrito_nombre, municipio, seccion, tipo, domicilio, ubicacion, referencia, proceso, distrito_federal,
+      df_nombre distrito_federal_nombre FROM casillas WHERE ${f.w} ORDER BY seccion, tipo`, ...f.p);
+    return { user: this.publico(u), casillas, catalogo: this.resumenCatalogo() };
+  }
+  opciones(u) {
+    const f = this.alcance(u);
+    return {
+      distritos: this.q(`SELECT distrito, MAX(distrito_nombre) nombre, SUM(casillas) casillas FROM cas_seccion WHERE ${f.w} GROUP BY distrito ORDER BY distrito`, ...f.p),
+      municipios: this.q(`SELECT distrito, municipio, COUNT(DISTINCT seccion) secciones FROM cas_seccion WHERE ${f.w} GROUP BY distrito, municipio ORDER BY municipio`, ...f.p),
+      resumen: this.resumenCatalogo(),
+      federales: this.q(`SELECT distrito_federal, MAX(df_nombre) nombre FROM secciones WHERE ${f.w} AND distrito_federal > 0 GROUP BY distrito_federal ORDER BY distrito_federal`, ...f.p),
+    };
+  }
+  catalogoImportar(u, d) {
+    const nuevas = (d.filas || []).filter((c) => c.distrito && c.municipio && c.seccion && c.tipo);
+    const proceso = /^\d{4}$/.test(String(d.proceso || '')) ? String(d.proceso) : '2024';
+    this.insertarCasillas(nuevas, proceso);
+    if (d.ultimo) { this.reconstruir(); this.bitacora(u, 'importar_catalogo', 'casillas ' + proceso); }
+    return { ...this.resumenCatalogo(), insertadas: nuevas.length };
+  }
+  insertarCasillas(filas, proceso) {
+    this.ctx.storage.transactionSync(() => {
+      for (const c of filas) {
+        const tipo = norm(c.tipo).replace(/\s+/g, '');
+        const id = (proceso === '2024' ? '' : proceso + '-') + sec4(c.seccion) + '-' + tipo;
+        this.run(`INSERT OR REPLACE INTO casillas (id, proceso, distrito, distrito_nombre, municipio, seccion, tipo, domicilio, ubicacion, referencia, distrito_federal, df_nombre)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, id, proceso, Number(c.distrito), norm(c.distrito_nombre), norm(c.municipio), Number(c.seccion), tipo,
+          limpio(c.domicilio, 400), limpio(c.ubicacion, 300), limpio(c.referencia, 300), Number(c.distrito_federal) || 0, norm(c.distrito_federal_nombre || ''));
+      }
+    });
+  }
+  // Completa distrito federal, reconstruye tablas por sección y los conteos de casillas con RC
+  reconstruir() {
+    this.ctx.storage.transactionSync(() => {
+      this.run(`UPDATE casillas SET distrito_federal = (SELECT c2.distrito_federal FROM casillas c2 WHERE c2.seccion = casillas.seccion AND c2.distrito_federal > 0 LIMIT 1)
+        WHERE distrito_federal = 0 AND EXISTS (SELECT 1 FROM casillas c2 WHERE c2.seccion = casillas.seccion AND c2.distrito_federal > 0)`);
+      this.run(`UPDATE casillas SET distrito_federal = (SELECT MAX(c2.distrito_federal) FROM casillas c2 WHERE c2.municipio = casillas.municipio AND c2.distrito_federal > 0)
+        WHERE distrito_federal = 0 AND municipio IN (SELECT municipio FROM casillas WHERE distrito_federal > 0 GROUP BY municipio HAVING COUNT(DISTINCT distrito_federal) = 1)`);
+      // Las pocas que quedan: por secciones vecinas del mismo municipio
+      const faltan = this.q('SELECT DISTINCT seccion, municipio FROM casillas WHERE distrito_federal = 0');
+      if (faltan.length) {
+        const conocidas = new Map(this.q('SELECT seccion, MAX(distrito_federal) df, MAX(municipio) municipio FROM casillas WHERE distrito_federal > 0 GROUP BY seccion').map((x) => [x.seccion, x]));
+        for (const s of faltan) {
+          let df = 0;
+          for (let k = 1; k <= 15 && !df; k++) {
+            const a = conocidas.get(s.seccion - k), b = conocidas.get(s.seccion + k);
+            const ma = a && a.municipio === s.municipio ? a.df : 0, mb = b && b.municipio === s.municipio ? b.df : 0;
+            if (ma && mb && ma === mb) df = ma; else if (ma && !mb) df = ma; else if (mb && !ma) df = mb;
+          }
+          if (df) this.run('UPDATE casillas SET distrito_federal = ? WHERE seccion = ? AND distrito_federal = 0', df, s.seccion);
+        }
+      }
+      this.run(`UPDATE casillas SET df_nombre = (SELECT MAX(c2.df_nombre) FROM casillas c2 WHERE c2.distrito_federal = casillas.distrito_federal AND c2.df_nombre <> '')
+        WHERE distrito_federal > 0 AND df_nombre = ''`);
+      this.run('DELETE FROM secciones');
+      this.run(`INSERT INTO secciones SELECT seccion, MAX(distrito), MAX(distrito_nombre), MAX(municipio), MAX(distrito_federal), MAX(df_nombre) FROM casillas GROUP BY seccion`);
+      this.run('DELETE FROM cas_seccion');
+      this.run(`INSERT INTO cas_seccion SELECT proceso, seccion, MAX(distrito), MAX(distrito_nombre), MAX(municipio), MAX(distrito_federal), MAX(df_nombre), COUNT(*)
+        FROM casillas GROUP BY proceso, seccion`);
+      // Registros y conteos toman el distrito federal de su sección
+      this.run(`UPDATE registros SET distrito_federal = (SELECT s.distrito_federal FROM secciones s WHERE s.seccion = registros.seccion)
+        WHERE EXISTS (SELECT 1 FROM secciones s WHERE s.seccion = registros.seccion AND s.distrito_federal <> registros.distrito_federal)`);
+      this.run('UPDATE agg_seccion SET distrito_federal = (SELECT s.distrito_federal FROM secciones s WHERE s.seccion = agg_seccion.seccion) WHERE EXISTS (SELECT 1 FROM secciones s WHERE s.seccion = agg_seccion.seccion)');
+      this.run('UPDATE agg_dia SET distrito_federal = (SELECT s.distrito_federal FROM secciones s WHERE s.seccion = agg_dia.seccion) WHERE EXISTS (SELECT 1 FROM secciones s WHERE s.seccion = agg_dia.seccion)');
+      this.run('DELETE FROM rc_seccion');
+      this.run(`INSERT INTO rc_seccion SELECT proceso, seccion, SUM(n > 0), SUM(prop > 0 AND sup > 0) FROM agg_casilla GROUP BY proceso, seccion`);
+    });
+  }
+
+  // ------------------------------------------------------------------ registros
+  // Conteos rápidos: se suman o restan al guardar, editar o borrar (así el panel no recorre todos los registros)
+  contar(r, signo, conDia) {
+    const rol = String(r.rol);
+    this.run(`INSERT INTO agg_seccion (seccion, distrito, municipio, distrito_federal, registros, rc, rg, rp, firma, apoyo) VALUES (?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(seccion) DO UPDATE SET registros = registros + excluded.registros, rc = rc + excluded.rc, rg = rg + excluded.rg, rp = rp + excluded.rp,
+      firma = firma + excluded.firma, apoyo = apoyo + excluded.apoyo`, r.seccion, r.distrito, r.municipio, r.distrito_federal || 0, signo,
+      rol === 'RC' ? signo : 0, rol === 'RG' ? signo : 0, rol === 'RP' ? signo : 0, rol === 'firma' ? signo : 0, rol === 'apoyo' ? signo : 0);
+    this.run(`INSERT INTO agg_capturador (capturador_id, registros, rc, ultimo) VALUES (?,?,?,?)
+      ON CONFLICT(capturador_id) DO UPDATE SET registros = registros + excluded.registros, rc = rc + excluded.rc, ultimo = MAX(ultimo, excluded.ultimo)`,
+      r.capturador_id, signo, rol === 'RC' ? signo : 0, signo > 0 ? r.creado : '');
+    if (conDia) this.run(`INSERT INTO agg_dia (dia, seccion, capturador_id, distrito, municipio, distrito_federal, n) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(dia, seccion, capturador_id) DO UPDATE SET n = n + excluded.n`, r.creado_dia, r.seccion, r.capturador_id, r.distrito, r.municipio, r.distrito_federal || 0, signo);
+  }
+  recontarCasilla(casillaId) {
+    if (!casillaId) return;
+    const c = this.uno('SELECT proceso, seccion FROM casillas WHERE id = ?', casillaId) || { proceso: procesoDeId(casillaId), seccion: Number(seccionDeId(casillaId)) };
+    const x = this.uno(`SELECT COUNT(*) n, COALESCE(SUM(calidad = 'propietario'),0) prop, COALESCE(SUM(calidad = 'suplente'),0) sup FROM registros WHERE casilla_id = ? AND rol = 'RC'`, casillaId);
+    this.run('INSERT OR REPLACE INTO agg_casilla (casilla_id, proceso, seccion, prop, sup, n) VALUES (?,?,?,?,?,?)', casillaId, c.proceso, c.seccion, x.prop, x.sup, x.n);
+    const s = this.uno('SELECT COALESCE(SUM(n > 0),0) con_rc, COALESCE(SUM(prop > 0 AND sup > 0),0) completas FROM agg_casilla WHERE proceso = ? AND seccion = ?', c.proceso, c.seccion);
+    this.run('INSERT OR REPLACE INTO rc_seccion (proceso, seccion, con_rc, completas) VALUES (?,?,?,?)', c.proceso, c.seccion, s.con_rc, s.completas);
+  }
+  recontarTodo() {
+    this.ctx.storage.transactionSync(() => {
+      this.run('DELETE FROM agg_seccion'); this.run('DELETE FROM agg_capturador'); this.run('DELETE FROM agg_dia'); this.run('DELETE FROM agg_casilla');
+      this.run(`INSERT INTO agg_seccion SELECT seccion, MAX(distrito), MAX(municipio), MAX(distrito_federal), COUNT(*), SUM(rol='RC'), SUM(rol='RG'), SUM(rol='RP'), SUM(rol='firma'), SUM(rol='apoyo') FROM registros GROUP BY seccion`);
+      this.run(`INSERT INTO agg_capturador SELECT capturador_id, COUNT(*), SUM(rol='RC'), MAX(creado) FROM registros GROUP BY capturador_id`);
+      this.run(`INSERT INTO agg_dia SELECT creado_dia, seccion, capturador_id, MAX(distrito), MAX(municipio), MAX(distrito_federal), COUNT(*) FROM registros GROUP BY creado_dia, seccion, capturador_id`);
+      this.run(`INSERT INTO agg_casilla SELECT r.casilla_id, COALESCE(MAX(c.proceso), '2024'), MAX(r.seccion), SUM(r.calidad='propietario'), SUM(r.calidad='suplente'), COUNT(*)
+        FROM registros r LEFT JOIN casillas c ON c.id = r.casilla_id WHERE r.rol = 'RC' AND r.casilla_id <> '' GROUP BY r.casilla_id`);
+      this.run('DELETE FROM rc_seccion');
+      this.run(`INSERT INTO rc_seccion SELECT proceso, seccion, SUM(n > 0), SUM(prop > 0 AND sup > 0) FROM agg_casilla GROUP BY proceso, seccion`);
+    });
+  }
+
+  guardar(u, d) {
+    const uuid = String(d.uuid || '');
+    if (!/^[0-9a-f-]{36}$/i.test(uuid)) throw fallo(400, 'Falta identificador');
+    const ya = this.uno('SELECT folio FROM registros WHERE uuid = ?', uuid);
+    if (ya) return { repetido: true, id: uuid, folio: ya.folio }; // reintento de sincronización
+    const clave = mayus(d.clave, 18).replace(/\s/g, '');
+    const curp = mayus(d.curp, 18).replace(/\s/g, '');
+    const seccion = parseInt(d.seccion, 10);
+    const err = [];
+    if (!RE_CLAVE.test(clave)) err.push('La clave de elector debe tener 18 caracteres válidos');
+    if (curp && !curpValida(curp)) err.push('La CURP no es válida');
+    if (!(seccion >= 1 && seccion <= 9999)) err.push('La sección debe ser de 4 dígitos');
+    if (!limpio(d.nombre)) err.push('Falta el nombre');
+    if (!ROLES.includes(d.rol)) err.push('Seleccione un rol');
+    if (d.consentimiento !== true) err.push('Falta el permiso de la persona');
+    const conCalidad = ['RC', 'RG', 'RP'].includes(d.rol);
+    const calidad = conCalidad && ['propietario', 'suplente'].includes(d.calidad) ? d.calidad : '';
+    if (conCalidad && !calidad) err.push('Indique si es propietario o suplente');
+    if (err.length) throw fallo(400, err.join('. '));
+    const zona = this.uno('SELECT seccion, distrito, municipio, distrito_federal, df_nombre FROM secciones WHERE seccion = ?', seccion);
+    if (!zona || !this.enAlcance(u, zona)) throw fallo(403, `La sección ${sec4(seccion)} no está asignada a usted o no existe en el catálogo`, 'SECCION');
+    let casilla_id = '';
+    if (d.casilla_id) {
+      const c = this.uno('SELECT seccion FROM casillas WHERE id = ?', String(d.casilla_id));
+      if (!c || c.seccion !== seccion) throw fallo(400, 'La casilla no corresponde a la sección');
+      casilla_id = String(d.casilla_id);
+    }
+    if (d.rol === 'RC' && !casilla_id) throw fallo(400, 'Seleccione la casilla del RC');
+    if (this.uno('SELECT 1 x FROM registros WHERE clave = ?', clave)) throw fallo(409, 'Esta clave de elector ya está registrada', 'DUPLICADA');
+    const creado = ahora();
+    const r = { uuid, clave, seccion, distrito: zona.distrito, municipio: zona.municipio, distrito_federal: zona.distrito_federal || 0, rol: d.rol, calidad, casilla_id,
+      capturador_id: u.id, capturador: u.usuario, creado, creado_dia: diaMX(creado),
+      capturado: /^\d{4}-\d{2}-\d{2}T/.test(d.capturado_at || '') ? d.capturado_at : creado,
+      nombre: mayus(d.nombre, 80), paterno: mayus(d.paterno, 60), materno: mayus(d.materno, 60), curp, domicilio: mayus(d.domicilio, 300), telefono: soloTel(d.telefono) };
+    const fotos = (d.frente || d.reverso) ? { frente: d.frente || '', reverso: d.reverso || '' } : null;
+    if (fotos) for (const b of [fotos.frente, fotos.reverso]) if (b && !b.startsWith('/9j/')) throw fallo(400, 'La foto no es una imagen válida');
+    let folio;
+    this.ctx.storage.transactionSync(() => {
+      this.run(`INSERT INTO registros (uuid, clave, seccion, distrito, municipio, distrito_federal, rol, calidad, casilla_id, capturador_id, capturador, creado, creado_dia,
+        capturado, nombre, paterno, materno, curp, domicilio, telefono) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        r.uuid, r.clave, r.seccion, r.distrito, r.municipio, r.distrito_federal, r.rol, r.calidad, r.casilla_id, r.capturador_id, r.capturador, r.creado, r.creado_dia,
+        r.capturado, r.nombre, r.paterno, r.materno, r.curp, r.domicilio, r.telefono);
+      folio = this.uno('SELECT folio FROM registros WHERE uuid = ?', uuid).folio;
+      this.contar(r, +1, true);
+      this.recontarCasilla(casilla_id);
+      this.encolar('guardar', uuid, fotos || {});
+    });
+    return { id: uuid, folio, status: 201 };
+  }
+
+  publicoRegistro(r) {
+    return { distrito_federal: r.distrito_federal || null, distrito_federal_nombre: r.df_nombre || '', id: r.uuid, folio: r.folio, uuid: r.uuid,
+      nombre: r.nombre, paterno: r.paterno, materno: r.materno, clave: r.clave, curp: r.curp, domicilio: r.domicilio, telefono: r.telefono, seccion: r.seccion,
+      distrito: r.distrito, municipio: r.municipio, rol: r.rol, calidad: r.calidad || null, casilla_id: r.casilla_id || null, casilla_tipo: tipoDeId(r.casilla_id) || null,
+      capturador: r.capturador, capturador_id: r.capturador_id, capturado_at: r.capturado, created_at: r.creado,
+      tiene_fotos: !!(r.foto_frente || r.foto_reverso || r.fotos_pendientes), carpeta: r.carpeta || null };
+  }
+  filtroRegistros(u, q) {
+    const f = this.alcanceRegistros(u);
+    const w = [f.w], p = [...f.p];
+    if (q.distrito && (u.rol === 'admin' || u.rol === 'federal')) { w.push('r.distrito = ?'); p.push(Number(q.distrito)); }
+    if (q.federal && u.rol === 'admin') { w.push('r.distrito_federal = ?'); p.push(Number(q.federal)); }
+    if (q.municipio) { w.push('r.municipio = ?'); p.push(String(q.municipio)); }
+    if (q.seccion) { w.push('r.seccion = ?'); p.push(Number(q.seccion)); }
+    if (q.rol && ROLES.includes(q.rol)) { w.push('r.rol = ?'); p.push(q.rol); }
+    if (q.capturador && u.rol !== 'capturador') { w.push('r.capturador_id = ?'); p.push(Number(q.capturador)); }
+    if (q.clave) { w.push('r.clave = ?'); p.push(String(q.clave).toUpperCase().replace(/[^A-Z0-9]/g, '')); }
+    return { w: w.join(' AND '), p };
+  }
+  // Total sin recorrer todos los registros cuando se puede usar la tabla de conteos
+  totalRegistros(u, q) {
+    if (!q.clave && !q.capturador) {
+      if (u.rol === 'capturador') {
+        if (!q.municipio && !q.seccion && !q.rol) return (this.uno('SELECT registros FROM agg_capturador WHERE capturador_id = ?', u.id) || { registros: 0 }).registros;
+      } else {
+        const f = this.alcance(u, 'a.'); const w = [f.w], p = [...f.p];
+        if (q.distrito && (u.rol === 'admin' || u.rol === 'federal')) { w.push('a.distrito = ?'); p.push(Number(q.distrito)); }
+        if (q.federal && u.rol === 'admin') { w.push('a.distrito_federal = ?'); p.push(Number(q.federal)); }
+        if (q.municipio) { w.push('a.municipio = ?'); p.push(String(q.municipio)); }
+        if (q.seccion) { w.push('a.seccion = ?'); p.push(Number(q.seccion)); }
+        const col = q.rol && ROLES.includes(q.rol) ? q.rol.toLowerCase() : 'registros';
+        return this.uno(`SELECT COALESCE(SUM(a.${col}),0) n FROM agg_seccion a WHERE ${w.join(' AND ')}`, ...p).n;
+      }
+    }
+    const f = this.filtroRegistros(u, q);
+    return this.uno(`SELECT COUNT(*) n FROM registros r WHERE ${f.w}`, ...f.p).n;
+  }
+  registros(u, q) {
+    const f = this.filtroRegistros(u, q);
+    const limit = Math.min(Number(q.limit) || 50, 200), page = Math.max(Number(q.page) || 1, 1);
+    const filas = this.q(`SELECT r.*, s.df_nombre, (SELECT 1 FROM tareas t WHERE t.uuid = r.uuid AND t.tipo = 'guardar' AND t.datos LIKE '%"frente":"/9j/%' LIMIT 1) fotos_pendientes
+      FROM registros r LEFT JOIN secciones s ON s.seccion = r.seccion WHERE ${f.w} ORDER BY r.folio DESC LIMIT ? OFFSET ?`, ...f.p, limit, (page - 1) * limit);
+    return { total: this.totalRegistros(u, q), page, limit, registros: filas.map((r) => this.publicoRegistro(r)) };
+  }
+  registroVisible(u, uuid) {
+    const r = this.uno('SELECT * FROM registros WHERE uuid = ?', String(uuid));
+    if (!r) throw fallo(404, 'No encontrado');
+    if (u.rol === 'capturador' ? r.capturador_id !== u.id : !this.enAlcance(u, r)) throw fallo(404, 'No encontrado');
+    return r;
+  }
+  async foto(u, d) {
+    const r = this.registroVisible(u, d.id);
+    const lado = d.lado === 'reverso' ? 'reverso' : 'frente';
+    const id = lado === 'frente' ? r.foto_frente : r.foto_reverso;
+    this.bitacora(u, 'ver_foto', `folio ${r.folio} ${lado}`);
+    if (id) return this.google('int_foto', { id });
+    // Todavía no llega a Google: se muestra la que está esperando envío
+    const t = this.uno("SELECT datos FROM tareas WHERE uuid = ? AND tipo = 'guardar' ORDER BY id LIMIT 1", r.uuid);
+    const b = t ? JSON.parse(t.datos)[lado] : '';
+    if (!b) throw fallo(404, 'Sin foto');
+    return { tipo: 'image/jpeg', data: b };
+  }
+  editarRegistro(u, d) {
+    const r = this.registroVisible(u, d.id);
+    const rol = ROLES.includes(d.rol) ? d.rol : r.rol;
+    const conCal = ['RC', 'RG', 'RP'].includes(rol);
+    const calidad = conCal ? (['propietario', 'suplente'].includes(d.calidad) ? d.calidad : (r.calidad || '')) : '';
+    const cas = d.casilla_id === null ? '' : (d.casilla_id !== undefined ? String(d.casilla_id) : (r.casilla_id || ''));
+    if (cas) { const c = this.uno('SELECT seccion FROM casillas WHERE id = ?', cas); if (!c || c.seccion !== r.seccion) throw fallo(400, 'La casilla no corresponde a la sección'); }
+    if (rol === 'RC' && !cas) throw fallo(400, 'Seleccione la casilla del RC');
+    if (conCal && !calidad) throw fallo(400, 'Indique propietario o suplente');
+    const nuevo = { ...r, rol, calidad, casilla_id: cas, telefono: d.telefono !== undefined ? soloTel(d.telefono) : r.telefono, actualizado: ahora() };
+    this.ctx.storage.transactionSync(() => {
+      this.run('UPDATE registros SET rol = ?, calidad = ?, casilla_id = ?, telefono = ?, actualizado = ? WHERE folio = ?', nuevo.rol, nuevo.calidad, nuevo.casilla_id, nuevo.telefono, nuevo.actualizado, r.folio);
+      this.contar(r, -1, false); this.contar(nuevo, +1, false);
+      this.recontarCasilla(r.casilla_id); if (cas !== r.casilla_id) this.recontarCasilla(cas);
+      this.encolar('actualizar', r.uuid, {});
+    });
+    this.bitacora(u, 'editar_registro', 'folio ' + r.folio);
+    return {};
+  }
+  borrarRegistro(u, d) {
+    const r = this.registroVisible(u, d.id);
+    this.ctx.storage.transactionSync(() => {
+      this.run('DELETE FROM registros WHERE folio = ?', r.folio);
+      this.contar(r, -1, true);
+      this.recontarCasilla(r.casilla_id);
+      this.encolar('borrar', r.uuid, { r: this.filaGoogle(r) });
+    });
+    this.bitacora(u, 'borrar_registro', 'folio ' + r.folio);
+    return {};
+  }
+  misNumeros(u) {
+    const a = this.uno('SELECT registros, rc FROM agg_capturador WHERE capturador_id = ?', u.id) || { registros: 0, rc: 0 };
+    const h = this.uno('SELECT COALESCE(SUM(n),0) n FROM agg_dia WHERE dia = ? AND capturador_id = ?', hoyMX(), u.id);
+    return { total: a.registros, hoy: h.n, rc: a.rc };
+  }
+
+  // ------------------------------------------------------------------ panel
+  panel(u, q) {
+    const nivel = String(q.nivel || 'resumen');
+    const proceso = /^\d{4}$/.test(String(q.proceso || '')) ? String(q.proceso) : '2024';
+    const filtros = (a) => {
+      const f = this.alcance(u, a); const w = [f.w], p = [...f.p];
+      if (q.distrito && (u.rol === 'admin' || u.rol === 'federal')) { w.push(`${a}distrito = ?`); p.push(Number(q.distrito)); }
+      if (q.municipio) { w.push(`${a}municipio = ?`); p.push(String(q.municipio)); }
+      if (q.federal && u.rol === 'admin') { w.push(`${a}distrito_federal = ?`); p.push(Number(q.federal)); }
+      return { w: w.join(' AND '), p };
+    };
+    if (nivel === 'capturadores') return { lista: this.panelCapturadores(u, q) };
+    if (nivel === 'casillas') {
+      const f = filtros('c.'); const w = [f.w, 'c.proceso = ?'], p = [...f.p, proceso];
+      if (q.seccion) { w.push('c.seccion = ?'); p.push(Number(q.seccion)); }
+      return { lista: this.q(`SELECT c.id, c.distrito, c.municipio, c.seccion, c.tipo, c.ubicacion, c.domicilio, COALESCE(a.prop,0) propietarios, COALESCE(a.sup,0) suplentes
+        FROM casillas c LEFT JOIN agg_casilla a ON a.casilla_id = c.id WHERE ${w.join(' AND ')} ORDER BY c.seccion, c.tipo LIMIT 3000`, ...p) };
+    }
+    const grupos = { resumen: [], distritos: ['distrito'], federales: ['distrito_federal'], municipios: ['distrito', 'municipio'], secciones: ['distrito', 'municipio', 'seccion'] }[nivel];
+    if (!grupos) throw fallo(400, 'Nivel desconocido');
+    const sel = (a) => grupos.map((g) => `${a}${g} ${g}`).join(', ') + (grupos.length ? ',' : '');
+    const grp = (a) => (grupos.length ? 'GROUP BY ' + grupos.map((g) => a + g).join(', ') : '');
+    const clave = (x) => grupos.map((g) => x[g]).join('|');
+    const fc = filtros('cs.');
+    const cas = this.q(`SELECT ${sel('cs.')} SUM(cs.casillas) casillas, COALESCE(SUM(rs.con_rc),0) con_rc, COALESCE(SUM(rs.completas),0) completas,
+      MAX(cs.distrito_nombre) nombre, MAX(cs.df_nombre) nombre_federal FROM cas_seccion cs LEFT JOIN rc_seccion rs ON rs.proceso = cs.proceso AND rs.seccion = cs.seccion
+      WHERE cs.proceso = ? AND ${fc.w} ${grp('cs.')}`, proceso, ...fc.p);
+    const fa = filtros('a.');
+    const regs = this.q(`SELECT ${sel('a.')} SUM(a.registros) registros, SUM(a.rc) rc, SUM(a.rg) rg, SUM(a.rp) rp, SUM(a.firma) firma, SUM(a.apoyo) apoyo
+      FROM agg_seccion a WHERE ${fa.w} ${grp('a.')}`, ...fa.p);
+    const fd = filtros('d.');
+    const hoy = this.q(`SELECT ${sel('d.')} SUM(d.n) hoy FROM agg_dia d WHERE d.dia = ? AND ${fd.w} ${grp('d.')}`, hoyMX(), ...fd.p);
+    const vacio = (x) => ({ distrito: x.distrito, municipio: x.municipio, seccion: x.seccion, distrito_federal: x.distrito_federal || 0, nombre: x.nombre || '',
+      nombre_federal: x.nombre_federal || '', casillas: 0, con_rc: 0, completas: 0, registros: 0, rc: 0, rg: 0, rp: 0, firma: 0, apoyo: 0, hoy: 0 });
+    const g = new Map();
+    for (const c of cas) { if (c.casillas == null && grupos.length) continue; const o = vacio(c); Object.assign(o, { casillas: c.casillas || 0, con_rc: c.con_rc, completas: c.completas }); g.set(clave(c), o); }
+    for (const r of regs) { if (r.registros == null) continue; const k = clave(r); const o = g.get(k) || vacio(r); Object.assign(o, { registros: r.registros, rc: r.rc, rg: r.rg, rp: r.rp, firma: r.firma, apoyo: r.apoyo }); g.set(k, o); }
+    for (const h of hoy) { if (h.hoy == null) continue; const k = clave(h); const o = g.get(k) || vacio(h); o.hoy = h.hoy; g.set(k, o); }
+    const lista = [...g.values()].map((o) => ({ ...o, faltan: o.casillas - o.con_rc }));
+    if (nivel === 'resumen') {
+      const t = lista[0] || { ...vacio({}), faltan: 0 };
+      const fu = u.rol === 'distrito' ? ' AND distrito = ?' : '';
+      let capt = this.q(`SELECT id, distrito, municipio FROM usuarios WHERE rol = 'capturador' AND activo = 1${fu}`, ...(u.rol === 'distrito' ? [u.distrito] : []));
+      if (u.rol === 'federal') capt = capt.filter((x) => this.capturadorEnFederal(x, u.distrito_federal));
+      return { lista: { ...t, capturadores: capt.length, catalogo: this.resumenCatalogo(proceso), proceso } };
+    }
+    if (nivel === 'federales') lista.sort((a, b) => a.distrito_federal - b.distrito_federal);
+    else lista.sort((a, b) => a.distrito - b.distrito || String(a.municipio).localeCompare(String(b.municipio)) || (a.seccion || 0) - (b.seccion || 0));
+    return { lista };
+  }
+  panelCapturadores(u, q) {
+    const fdist = u.rol === 'distrito' ? u.distrito : (q.distrito ? Number(q.distrito) : null);
+    const ffed = u.rol === 'federal' ? u.distrito_federal : (q.federal ? Number(q.federal) : null);
+    const hoy = new Map(this.q('SELECT capturador_id, SUM(n) n FROM agg_dia WHERE dia = ? GROUP BY capturador_id', hoyMX()).map((x) => [x.capturador_id, x.n]));
+    return this.q(`SELECT u.*, COALESCE(a.registros,0) registros, COALESCE(a.rc,0) rc, a.ultimo FROM usuarios u LEFT JOIN agg_capturador a ON a.capturador_id = u.id
+      WHERE u.rol IN ('capturador','distrito','federal')`).map((x) => this.normUsuario(x)).filter((x) => {
+      if (u.rol === 'federal') return x.rol === 'capturador' && this.capturadorEnFederal(x, ffed) && (!fdist || x.distrito === fdist);
+      if (ffed) return x.rol === 'federal' ? x.distrito_federal === ffed : (x.rol === 'capturador' && this.capturadorEnFederal(x, ffed));
+      return !fdist || x.distrito === fdist;
+    }).map((x) => ({ id: x.id, username: x.usuario, nombre: x.nombre, rol: x.rol, distrito: x.distrito, municipio: x.municipio, activo: x.activo ? 1 : 0,
+      distrito_federal: x.distrito_federal, last_login: x.ultimo_acceso, registros: x.registros, rc: x.rc, hoy: hoy.get(x.id) || 0, ultimo: x.ultimo || null }))
+      .sort((a, b) => b.registros - a.registros);
+  }
+
+  // ------------------------------------------------------------------ exportar (por páginas)
+  exportar(u, q) {
+    const f = this.filtroRegistros(u, q);
+    const desde = Number(q.desde) || 0, cuantos = 4000;
+    if (!desde) this.bitacora(u, 'exportar', JSON.stringify(q).slice(0, 200));
+    const total = this.totalRegistros(u, q);
+    const filas = this.q(`SELECT r.*, s.df_nombre, c.ubicacion cu, c.domicilio cd FROM registros r LEFT JOIN secciones s ON s.seccion = r.seccion
+      LEFT JOIN casillas c ON c.id = r.casilla_id WHERE ${f.w} ORDER BY r.distrito, r.municipio, r.seccion, r.folio LIMIT ? OFFSET ?`, ...f.p, cuantos, desde);
+    return { total, filas: filas.map((r) => [r.folio, r.clave, r.paterno, r.materno, r.nombre, r.curp, r.telefono, String(r.rol).toUpperCase(),
+      String(r.calidad || '').toUpperCase(), r.distrito, r.distrito_federal ? `${r.distrito_federal}) ${r.df_nombre || ''}` : '', r.municipio, sec4(r.seccion),
+      tipoDeId(r.casilla_id), r.casilla_id ? `${seccionDeId(r.casilla_id)}-${tipoDeId(r.casilla_id)}` : '', r.casilla_id ? (PROCESOS[procesoDeId(r.casilla_id)] || procesoDeId(r.casilla_id)) : '',
+      r.cu || '', r.cd || '', r.domicilio, r.capturador, String(r.capturado || '').replace('T', ' ').slice(0, 16), r.permiso || 'SÍ']) };
+  }
+
+  // ------------------------------------------------------------------ usuarios
+  validarUsuario(u, d, ex) {
+    const rol = d.rol || (ex && ex.rol);
+    if (!['admin', 'distrito', 'federal', 'capturador'].includes(rol)) return 'Rol inválido';
+    if (u.rol === 'distrito' || u.rol === 'federal') {
+      if (rol !== 'capturador') return 'Solo puede crear capturadores';
+      if (ex && (ex.rol !== 'capturador' || (u.rol === 'distrito' ? ex.distrito !== u.distrito : !this.capturadorEnFederal(ex, u.distrito_federal)))) return 'No tiene permiso sobre este usuario';
+    }
+    if (rol === 'federal') {
+      const df = parseInt(d.distrito_federal === undefined && ex ? ex.distrito_federal : d.distrito_federal, 10);
+      if (!(df > 0) || !this.uno('SELECT 1 x FROM secciones WHERE distrito_federal = ? LIMIT 1', df)) return 'Indique el distrito federal';
+      return { rol, distrito: null, distrito_federal: df };
+    }
+    const dIn = d.distrito === undefined && ex ? ex.distrito : d.distrito;
+    const distrito = u.rol === 'distrito' ? u.distrito : (dIn === '' || dIn == null ? null : parseInt(dIn, 10));
+    if (rol !== 'admin' && !(distrito > 0)) return 'Indique el distrito local';
+    if (u.rol === 'federal') {
+      const mun = d.municipio !== undefined ? (d.municipio ? norm(d.municipio) : '') : (ex ? ex.municipio : '');
+      if (!mun) return 'Seleccione el municipio';
+      if (!this.capturadorEnFederal({ distrito, municipio: mun }, u.distrito_federal)) return 'Ese distrito local y municipio no están en su distrito federal';
+    }
+    return { rol, distrito: rol === 'admin' ? null : distrito, distrito_federal: null };
+  }
+  async crearUsuario(u, d) {
+    const v = this.validarUsuario(u, d);
+    if (typeof v === 'string') throw fallo(400, v);
+    const usuario = String(d.username || '').trim().toLowerCase();
+    if (!/^[a-z0-9._-]{3,40}$/.test(usuario)) throw fallo(400, `Usuario inválido "${usuario}" (solo letras, números, punto o guion)`);
+    if (this.uno('SELECT 1 x FROM usuarios WHERE usuario = ?', usuario)) throw fallo(409, `El usuario "${usuario}" ya existe`);
+    const pass = d.password && String(d.password).length >= 8 ? String(d.password) : passAleatoria();
+    const sal = crypto.randomUUID();
+    this.run(`INSERT INTO usuarios (usuario, hash, sal, nombre, telefono, rol, distrito, municipio, secciones, distrito_federal, creado) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      usuario, await hashPass(pass, sal), sal, limpio(d.nombre, 100), soloTel(d.telefono), v.rol, v.distrito, v.rol === 'capturador' && d.municipio ? norm(d.municipio) : '',
+      v.rol === 'capturador' ? listaSecciones(d.secciones) : '', v.distrito_federal, ahora());
+    return { username: usuario, password: pass };
+  }
+  federalesDeUsuarios() {
+    const sec = this.q('SELECT seccion, distrito, municipio, distrito_federal FROM secciones WHERE distrito_federal > 0');
+    const porDist = new Map(), porMun = new Map(), porSec = new Map();
+    for (const s of sec) {
+      if (!porDist.has(s.distrito)) porDist.set(s.distrito, new Set()); porDist.get(s.distrito).add(s.distrito_federal);
+      const km = s.distrito + '|' + s.municipio; if (!porMun.has(km)) porMun.set(km, new Set()); porMun.get(km).add(s.distrito_federal);
+      porSec.set(s.seccion, s.distrito_federal);
+    }
+    const lista = (set) => [...(set || [])].sort((a, b) => a - b);
+    return (x) => {
+      if (x.rol === 'admin') return [];
+      if (x.rol === 'federal') return x.distrito_federal ? [x.distrito_federal] : [];
+      if (x.rol === 'distrito') return lista(porDist.get(x.distrito));
+      const s = seccionesDe(x);
+      if (s.length) return lista(new Set(s.map((n) => porSec.get(n)).filter(Boolean)));
+      return lista(x.municipio ? porMun.get(x.distrito + '|' + x.municipio) : porDist.get(x.distrito));
+    };
+  }
+  listaUsuarios(u) {
+    const fed = this.federalesDeUsuarios();
+    return { lista: this.q('SELECT * FROM usuarios ORDER BY rol, distrito, nombre').map((x) => this.normUsuario(x)).filter((x) => {
+      if (u.rol === 'admin') return true;
+      if (u.rol === 'federal') return x.rol === 'capturador' && this.capturadorEnFederal(x, u.distrito_federal);
+      return x.rol === 'capturador' && x.distrito === u.distrito;
+    }).map((x) => ({ id: x.id, username: x.usuario, nombre: x.nombre, telefono: x.telefono, rol: x.rol, distrito: x.distrito, municipio: x.municipio,
+      distrito_federal: x.distrito_federal, federales: fed(x), secciones: x.secciones, activo: x.activo ? 1 : 0, last_login: x.ultimo_acceso,
+      created_at: x.creado, acepto_compromiso_at: x.acepto_compromiso || '' })) };
+  }
+  parseCSV(text) {
+    const first = text.split('\n')[0];
+    const sep = (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ';' : ',';
+    const rows = []; let row = [], cur = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+      else if (c === '"') q = true; else if (c === sep) { row.push(cur); cur = ''; }
+      else if (c === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; } else if (c !== '\r') cur += c;
+    }
+    if (cur || row.length) { row.push(cur); rows.push(row); }
+    return rows;
+  }
+  async importarUsuarios(u, d) {
+    const rows = this.parseCSV(String(d.csv || '').replace(/^﻿/, ''));
+    const head = (rows.shift() || []).map((h) => norm(h).toLowerCase());
+    const idx = (re) => head.findIndex((h) => re.test(h));
+    const dl = idx(/^distrito( local)?$/);
+    const col = { username: idx(/usuario|user/), nombre: idx(/nombre/), rol: idx(/^rol/), distrito: dl >= 0 ? dl : idx(/^distrito(?!.*federal)/), distrito_federal: idx(/federal/),
+      municipio: idx(/municipio/), secciones: idx(/seccion/), telefono: idx(/telefono|celular/), password: idx(/contrasena|password/) };
+    if (col.username < 0) throw fallo(400, 'El CSV debe tener la columna "usuario"');
+    const creados = [], errores = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r.some((x) => String(x).trim())) continue;
+      const dd = {}; for (const [k, j] of Object.entries(col)) if (j >= 0) dd[k] = r[j];
+      dd.rol = String(dd.rol || 'capturador').trim().toLowerCase();
+      try { const c = await this.crearUsuario(u, dd); c.nombre = dd.nombre || ''; creados.push(c); }
+      catch (e) { errores.push(`Fila ${i + 2}: ${e.message}`); }
+    }
+    this.bitacora(u, 'importar_usuarios', creados.length + ' creados');
+    return { creados, errores };
+  }
+  editarUsuario(u, d) {
+    const ex = this.usuario(d.id);
+    if (!ex) throw fallo(404, 'No encontrado');
+    if (ex.id === u.id && d.activo === false) throw fallo(400, 'No puede desactivarse a sí mismo');
+    const v = this.validarUsuario(u, d, ex);
+    if (typeof v === 'string') throw fallo(400, v);
+    const activo = d.activo === undefined ? (ex.activo ? 1 : 0) : (d.activo ? 1 : 0);
+    const municipio = v.rol === 'capturador' ? (d.municipio !== undefined ? (d.municipio ? norm(d.municipio) : '') : ex.municipio) : '';
+    const secciones = v.rol === 'capturador' ? (d.secciones !== undefined ? listaSecciones(d.secciones) : ex.secciones) : '';
+    this.run(`UPDATE usuarios SET nombre = ?, telefono = ?, rol = ?, distrito = ?, distrito_federal = ?, municipio = ?, secciones = ?, activo = ?, tv = tv + ? WHERE id = ?`,
+      d.nombre !== undefined ? limpio(d.nombre, 100) : ex.nombre, d.telefono !== undefined ? soloTel(d.telefono) : ex.telefono, v.rol, v.distrito, v.distrito_federal,
+      municipio, secciones, activo, !activo && ex.activo ? 1 : 0, ex.id);
+    this.bitacora(u, 'editar_usuario', ex.usuario);
+    return {};
+  }
+  borrarUsuario(u, d) {
+    const ex = this.usuario(d.id);
+    if (!ex) throw fallo(404, 'No encontrado');
+    if (ex.id === u.id) throw fallo(400, 'No puede borrarse a sí mismo');
+    if (u.rol === 'distrito' && (ex.rol !== 'capturador' || ex.distrito !== u.distrito)) throw fallo(403, 'No tiene permiso');
+    if (u.rol === 'federal' && (ex.rol !== 'capturador' || !this.capturadorEnFederal(ex, u.distrito_federal))) throw fallo(403, 'No tiene permiso');
+    if (ex.rol === 'admin' && !this.uno("SELECT 1 x FROM usuarios WHERE rol = 'admin' AND activo = 1 AND id <> ?", ex.id)) throw fallo(400, 'No se puede borrar al único administrador');
+    this.run('DELETE FROM usuarios WHERE id = ?', ex.id);
+    this.bitacora(u, 'borrar_usuario', `${ex.usuario} (${ex.rol})`);
+    return {};
+  }
+  async resetUsuario(u, d) {
+    const ex = this.usuario(d.id);
+    if (!ex) throw fallo(404, 'No encontrado');
+    if (u.rol === 'distrito' && (ex.rol !== 'capturador' || ex.distrito !== u.distrito)) throw fallo(403, 'No tiene permiso');
+    if (u.rol === 'federal' && (ex.rol !== 'capturador' || !this.capturadorEnFederal(ex, u.distrito_federal))) throw fallo(403, 'No tiene permiso');
+    const pass = passAleatoria(), sal = crypto.randomUUID();
+    this.run('UPDATE usuarios SET hash = ?, sal = ?, debe_cambiar = 1, tv = tv + 1 WHERE id = ?', await hashPass(pass, sal), sal, ex.id);
+    this.bitacora(u, 'reset_password', ex.usuario);
+    return { username: ex.usuario, password: pass };
+  }
+
+  // ------------------------------------------------------------------ Google (expedientes y copia en la Hoja), en segundo plano
+  async google(accion, datos) {
+    let r;
+    try {
+      r = await fetch(this.env.GOOGLE_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ accion, datos: { ...datos, secreto: this.env.GOOGLE_SECRETO } }), redirect: 'follow' });
+    } catch (e) { throw fallo(504, 'No se pudo conectar con Google. Intente de nuevo.'); }
+    let j;
+    try { j = await r.json(); } catch { throw fallo(502, 'Google no respondió bien. Intente de nuevo.'); }
+    if (!j.ok) throw fallo(j.status || 502, j.error || 'Error en Google', j.code);
+    delete j.ok;
+    return j;
+  }
+  filaGoogle(r) {
+    return { folio: r.folio, uuid: r.uuid, seccion: r.seccion, distrito: r.distrito, municipio: r.municipio, rol: r.rol, calidad: r.calidad || '', casilla_id: r.casilla_id || '',
+      capturador_id: r.capturador_id, creado: r.creado, clave: r.clave, nombre: r.nombre, paterno: r.paterno || '', materno: r.materno || '', curp: r.curp || '',
+      domicilio: r.domicilio || '', telefono: r.telefono || '', casilla: tipoDeId(r.casilla_id), capturador: r.capturador, capturado: r.capturado, permiso: r.permiso || 'SÍ',
+      foto_frente: r.foto_frente || '', foto_reverso: r.foto_reverso || '', actualizado: r.actualizado || '', carpeta: r.carpeta || '',
+      df_texto: r.distrito_federal ? `${r.distrito_federal}) ${r.df_nombre || ''}` : '' };
+  }
+  encolar(tipo, uuid, datos) {
+    this.run('INSERT INTO tareas (tipo, uuid, datos, proximo) VALUES (?,?,?,?)', tipo, uuid, JSON.stringify(datos || {}), Date.now());
+    this.ctx.storage.setAlarm(Date.now() + 200);
+  }
+  async alarm() {
+    const ahoraMs = Date.now();
+    const lista = this.q('SELECT * FROM tareas WHERE proximo <= ? ORDER BY id LIMIT 8', ahoraMs);
+    const bloqueados = new Set();
+    for (const t of lista) {
+      // En orden: si una tarea de ese registro falló, las siguientes del mismo registro esperan
+      const antes = this.uno('SELECT 1 x FROM tareas WHERE uuid = ? AND id < ? LIMIT 1', t.uuid, t.id);
+      if (antes || bloqueados.has(t.uuid)) continue;
+      try {
+        const d = JSON.parse(t.datos || '{}');
+        if (t.tipo === 'borrar') await this.google('int_borrar', { r: d.r });
+        else {
+          const r = this.uno('SELECT r.*, s.df_nombre FROM registros r LEFT JOIN secciones s ON s.seccion = r.seccion WHERE r.uuid = ?', t.uuid);
+          if (r) {
+            if (t.tipo === 'guardar') {
+              const res = await this.google('int_guardar', { r: this.filaGoogle(r), frente: d.frente || '', reverso: d.reverso || '' });
+              this.run('UPDATE registros SET carpeta = ?, foto_frente = ?, foto_reverso = ? WHERE uuid = ?', res.carpeta || '', res.foto_frente || '', res.foto_reverso || '', t.uuid);
+            } else await this.google('int_actualizar', { r: this.filaGoogle(r) });
+          }
+        }
+        this.run('DELETE FROM tareas WHERE id = ?', t.id);
+      } catch (e) {
+        bloqueados.add(t.uuid);
+        const intentos = t.intentos + 1;
+        this.run('UPDATE tareas SET intentos = ?, proximo = ?, error = ? WHERE id = ?', intentos, Date.now() + Math.min(60 * 60000, 15000 * 2 ** Math.min(intentos, 8)), String(e.message).slice(0, 300), t.id);
+      }
+    }
+    const sig = this.uno('SELECT MIN(proximo) p FROM tareas');
+    if (sig && sig.p) this.ctx.storage.setAlarm(Math.max(sig.p, Date.now() + 200));
+  }
+
+  // ------------------------------------------------------------------ migración desde Google (protegida con clave)
+  async migracion(a, d) {
+    if (!this.env.SECRETO_MIGRACION || String(d.clave || '') !== this.env.SECRETO_MIGRACION) throw fallo(403, 'No autorizado');
+    if (a === 'mig_casillas') { this.insertarCasillas(d.filas || [], String(d.proceso || '2024')); return { n: (d.filas || []).length }; }
+    if (a === 'mig_reconstruir') { this.reconstruir(); this.recontarTodo(); return this.resumenCatalogo(); }
+    if (a === 'mig_usuarios') {
+      this.ctx.storage.transactionSync(() => {
+        for (const x of d.usuarios || []) {
+          this.run(`INSERT OR REPLACE INTO usuarios (id, usuario, hash, sal, nombre, telefono, rol, distrito, municipio, secciones, distrito_federal, activo, tv, debe_cambiar,
+            acepto_compromiso, ultimo_acceso, creado) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, Number(x.id), String(x.usuario).toLowerCase(), String(x.hash), String(x.sal),
+            String(x.nombre || ''), String(x.telefono || ''), String(x.rol), x.distrito === '' || x.distrito == null ? null : Number(x.distrito), String(x.municipio || ''),
+            listaSecciones(x.secciones), Number(x.distrito_federal) || null, Number(x.activo) === 1 ? 1 : 0, Number(x.tv) || 0, Number(x.debe_cambiar) === 1 ? 1 : 0,
+            String(x.acepto_compromiso || ''), String(x.ultimo_acceso || ''), String(x.creado || ''));
+        }
+      });
+      return { n: (d.usuarios || []).length };
+    }
+    if (a === 'mig_registros') {
+      this.ctx.storage.transactionSync(() => {
+        for (const x of d.registros || []) {
+          const creado = String(x.creado || x.capturado || ahora());
+          this.run(`INSERT OR REPLACE INTO registros (folio, uuid, clave, seccion, distrito, municipio, distrito_federal, rol, calidad, casilla_id, capturador_id, capturador, creado,
+            creado_dia, capturado, nombre, paterno, materno, curp, domicilio, telefono, permiso, foto_frente, foto_reverso, carpeta, actualizado)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, Number(x.folio), String(x.uuid), String(x.clave), Number(x.seccion), Number(x.distrito), String(x.municipio),
+            0, String(x.rol), String(x.calidad || ''), String(x.casilla_id || ''), Number(x.capturador_id), String(x.capturador || ''), creado, diaMX(creado),
+            String(x.capturado || creado), String(x.nombre || ''), String(x.paterno || ''), String(x.materno || ''), String(x.curp || ''), String(x.domicilio || ''),
+            soloTel(x.telefono), String(x.permiso || 'SÍ'), String(x.foto_frente || ''), String(x.foto_reverso || ''), String(x.carpeta || ''), String(x.actualizado || ''));
+        }
+      });
+      return { n: (d.registros || []).length };
+    }
+    if (a === 'mig_bitacora') {
+      for (const b of d.bitacora || []) this.run('INSERT INTO bitacora (fecha, usuario, accion, detalle) VALUES (?,?,?,?)', String(b.fecha), String(b.usuario), String(b.accion), String(b.detalle || ''));
+      return { n: (d.bitacora || []).length };
+    }
+    if (a === 'mig_estado') {
+      const c = (t) => this.uno(`SELECT COUNT(*) n FROM ${t}`).n;
+      return { usuarios: c('usuarios'), registros: c('registros'), casillas: c('casillas'), secciones: c('secciones'), tareas: c('tareas'), bitacora: c('bitacora') };
+    }
+    throw fallo(404, 'Acción desconocida');
+  }
+}
