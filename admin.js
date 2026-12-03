@@ -276,33 +276,56 @@ function detalleRegistro(x, ctx, recargar) {
 }
 
 // ================= USUARIOS =================
+const estadoUsuarios = { federal: '', rol: '' };
 export async function vistaUsuarios(el, ctx) {
-  const op = await opciones().catch(() => ({ distritos: [], municipios: [] }));
+  const op = await opciones().catch(() => ({ distritos: [], municipios: [], federales: [] }));
+  const st = estadoUsuarios;
+  const nomFed = new Map((op.federales || []).map((x) => [x.distrito_federal, x.nombre]));
   render(el, html`
     <div class="fila" style="margin-bottom:12px"><h1 class="crece" style="margin:0">Usuarios</h1>
       <button class="btn primario" id="nuevo">+ Nuevo</button><button class="btn" id="importar">⬆ Importar CSV</button></div>
-    <input type="search" id="buscar" placeholder="Buscar por nombre, usuario o municipio…" style="margin-bottom:12px">
+    <div class="fila" style="margin-bottom:12px">
+      <input type="search" id="buscar" class="crece" placeholder="Buscar por nombre, usuario o municipio…" style="flex:2;min-width:220px">
+      <select id="f-rol" style="flex:1;min-width:160px"><option value="">Todos los roles</option>${Object.entries(ROL_TXT_U).map(([k, v]) => html`<option value="${k}" ${st.rol === k ? 'selected' : ''}>${v}</option>`)}</select>
+    </div>
+    <div id="porfed"></div>
     <div id="lista"><p class="muted">Cargando…</p></div>`);
   let usuarios = [];
   const pintar = () => {
     const b = $('#buscar', el).value.trim().toUpperCase();
-    const filas = usuarios.filter((u) => !b || `${u.nombre} ${u.username} ${u.municipio || ''} D${u.distrito}`.toUpperCase().includes(b));
+    st.rol = $('#f-rol', el).value;
+    const base = usuarios.filter((u) => (!b || `${u.nombre} ${u.username} ${u.municipio || ''} D${u.distrito}`.toUpperCase().includes(b)) && (!st.rol || u.rol === st.rol));
+    // Conteo de capturadores por distrito federal (botones que filtran)
+    const cuenta = new Map();
+    base.filter((u) => u.rol === 'capturador').forEach((u) => (u.federales || []).forEach((f) => cuenta.set(f, (cuenta.get(f) || 0) + 1)));
+    const feds = [...cuenta.keys()].sort((x, y) => x - y);
+    render($('#porfed', el), feds.length ? html`<div class="tarjeta" style="padding:12px">
+      <div class="small muted" style="margin-bottom:8px">Capturadores por distrito federal (toque uno para ver solo esos):</div>
+      <div class="pestanas" style="margin:0">
+        <button class="${!st.federal ? 'sel' : ''}" data-fed="">Todos</button>
+        ${feds.map((f) => html`<button class="${String(st.federal) === String(f) ? 'sel' : ''}" data-fed="${f}">DF ${f}${nomFed.get(f) ? ' · ' + nomFed.get(f) : ''} (${cuenta.get(f)})</button>`)}
+      </div></div>` : '');
+    const filas = base.filter((u) => !st.federal || (u.federales || []).includes(Number(st.federal)))
+      .sort((x, y) => ((x.federales || [99])[0] - (y.federales || [99])[0]) || String(x.nombre).localeCompare(String(y.nombre)));
     render($('#lista', el), html`<div class="tabla-wrap"><table>
-      <thead><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Zona asignada</th><th>Último acceso</th><th></th></tr></thead>
+      <thead><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Distrito federal</th><th>Zona asignada</th><th>Último acceso</th><th></th></tr></thead>
       <tbody>${filas.map((u) => html`<tr>
         <td>${u.nombre || '—'} ${u.activo ? '' : html`<span class="etq mal">Inactivo</span>`}</td><td class="muted">${u.username}</td>
         <td><span class="etq">${ROL_TXT_U[u.rol] || u.rol}</span></td>
+        <td class="small">${u.rol === 'admin' ? 'Todos' : (u.federales || []).length ? (u.federales || []).map((f) => 'DF ' + f).join(', ') : '—'}</td>
         <td class="small">${u.rol === 'admin' ? 'Todo' : u.rol === 'federal' ? `Distrito federal ${u.distrito_federal}` : `D${u.distrito}${u.municipio ? ' · ' + u.municipio : ''}${u.secciones ? ' · Secc. ' + u.secciones : ''}`}</td>
         <td class="small muted">${u.last_login ? fecha(u.last_login) : 'nunca'}</td>
         <td><button class="btn chico" data-edit="${u.id}">Editar</button></td></tr>`)}</tbody></table></div>
-      <p class="small muted">${num(filas.length)} de ${num(usuarios.length)} usuarios</p>`);
-    $$('[data-edit]', el).forEach((b) => (b.onclick = () => formUsuario(op, ctx, usuarios.find((u) => u.id === Number(b.dataset.edit)), cargar)));
+      <p class="small muted">${num(filas.length)} de ${num(usuarios.length)} usuarios${st.federal ? ` · Distrito federal ${st.federal}` : ''}</p>`);
+    $$('[data-fed]', el).forEach((x) => (x.onclick = () => { st.federal = x.dataset.fed; pintar(); }));
+    $$('[data-edit]', el).forEach((x) => (x.onclick = () => formUsuario(op, ctx, usuarios.find((u) => u.id === Number(x.dataset.edit)), cargar)));
   };
   async function cargar() {
     try { usuarios = await api('/usuarios'); pintar(); }
     catch (e) { render($('#lista', el), html`<div class="aviso mal">${e.message}</div>`); }
   }
   $('#buscar', el).oninput = pintar;
+  $('#f-rol', el).onchange = pintar;
   $('#nuevo', el).onclick = () => formUsuario(op, ctx, null, cargar);
   $('#importar', el).onclick = () => importarUsuarios(ctx, cargar);
   cargar();
@@ -337,7 +360,8 @@ function formUsuario(op, ctx, u, recargar) {
     <div id="zona"></div>
     ${nuevo ? '' : html`<label class="permiso ${u.activo ? 'sel' : ''}"><input type="checkbox" id="u-activo" ${u.activo ? 'checked' : ''}><span><b>Activo</b> (si lo desactiva ya no podrá entrar)</span></label>`}
     <div class="acciones-pie"><button class="btn" id="cancelar">Cancelar</button><button class="btn primario" id="guardar">${nuevo ? 'Crear' : 'Guardar'}</button></div>
-    ${nuevo ? '' : html`<p></p><button class="btn bloque" id="reset">🔑 Generar nueva contraseña</button>`}`));
+    ${nuevo ? '' : html`<p></p><button class="btn bloque" id="reset">🔑 Generar nueva contraseña</button>`}
+    ${nuevo || u.id === ctx.user.id ? '' : html`<p></p><button class="btn bloque peligro" id="borrar-u">🗑 Borrar usuario</button>`}`));
   const pintarZona = () => {
     const rol = $('#u-rol', d) ? $('#u-rol', d).value : 'capturador';
     const dist = $('#u-dist', d) ? $('#u-dist', d).value : u.distrito;
@@ -379,6 +403,13 @@ function formUsuario(op, ctx, u, recargar) {
       }
       recargar();
     } catch (e) { toast(e.message, 'mal'); }
+  };
+  const bu = $('#borrar-u', d);
+  if (bu) bu.onclick = async () => {
+    if (!confirm(`¿Borrar al usuario "${u.username}"${u.nombre ? ' (' + u.nombre + ')' : ''}?\n\nYa no podrá entrar. Los registros que capturó se conservan.`)) return;
+    bu.disabled = true;
+    try { await api('/usuarios/' + u.id, { method: 'DELETE' }); d.close(); toast('Usuario borrado'); recargar(); }
+    catch (e) { toast(e.message, 'mal'); bu.disabled = false; }
   };
   const rs = $('#reset', d);
   if (rs) rs.onclick = async () => {

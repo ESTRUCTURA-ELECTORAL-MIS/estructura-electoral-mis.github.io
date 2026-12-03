@@ -41,6 +41,7 @@ export async function traducir(method, path, body, form) {
   if (p === '/usuarios/importar') return { accion: 'importarUsuarios', datos: { csv: await form.get('archivo').text() } };
   if (seg[0] === 'usuarios' && seg[2] === 'reset') return { accion: 'resetUsuario', datos: { id: Number(seg[1]) } };
   if (seg[0] === 'usuarios' && M === 'PATCH') return { accion: 'editarUsuario', datos: { ...body, id: Number(seg[1]) } };
+  if (seg[0] === 'usuarios' && M === 'DELETE') return { accion: 'borrarUsuario', datos: { id: Number(seg[1]) } };
   if (p === '/bitacora') return { accion: 'bitacora', respuesta: lista };
   throw new Error('Ruta no reconocida: ' + path);
 }
