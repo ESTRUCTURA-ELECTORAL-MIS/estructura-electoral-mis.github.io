@@ -8,7 +8,7 @@ let token = null;
 export async function cargarToken() { token = (await kvGet('token')) || null; return token; }
 export async function setToken(t) { token = t; await kvSet('token', t); }
 export const getToken = () => token;
-export const configurado = () => /^https:\/\/script\.google\.com\//.test(API_URL) || /^http:\/\/localhost/.test(API_URL);
+export const configurado = () => /^https:\/\/script\.google\.com\//.test(API_URL) || /\/api\/exec$/.test(API_URL) || /^http:\/\/localhost/.test(API_URL);
 
 export class ApiError extends Error {
   constructor(msg, status, code) { super(msg); this.status = status; this.code = code; }
