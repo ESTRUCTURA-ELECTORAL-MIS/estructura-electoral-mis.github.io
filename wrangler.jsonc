@@ -1,6 +1,6 @@
 // Configuración para publicar la app en Cloudflare (solo archivos estáticos; los datos siguen en Google)
 {
-  "name": "estructura-electoral-mis-github-io",
+  "name": "app",
   "compatibility_date": "2025-11-01",
   "workers_dev": true,
   "assets": {
