@@ -18,15 +18,21 @@ export class ApiError extends Error {
 export async function llamar(accion, datos = {}) {
   if (!configurado()) throw new ApiError('La app no está configurada: falta la URL de Google en js/config.js', 0, 'CONFIG');
   let res;
+  // Límite de espera: si Google no contesta, avisar en lugar de quedarse "Cargando…" para siempre
+  const ctrl = new AbortController();
+  const limite = setTimeout(() => ctrl.abort(), accion === 'guardar' || accion === 'catalogoImportar' ? 150000 : 90000);
   try {
     // text/plain evita la "verificación previa" (CORS) que Google no atiende
     res = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ accion, token, datos }), redirect: 'follow' });
-  } catch {
+      body: JSON.stringify({ accion, token, datos }), redirect: 'follow', signal: ctrl.signal });
+  } catch (e) {
+    clearTimeout(limite);
+    if (ctrl.signal.aborted) throw new ApiError('Google tardó demasiado en responder. Intente de nuevo en un momento.', 504, 'LENTO');
     throw new ApiError('Sin conexión a internet', 0, 'OFFLINE');
   }
   let data;
-  try { data = await res.json(); } catch { throw new ApiError('Google no respondió bien. Intente de nuevo.', 502); }
+  try { data = await res.json(); } catch { clearTimeout(limite); throw new ApiError(ctrl.signal.aborted ? 'Google tardó demasiado en responder. Intente de nuevo en un momento.' : 'Google no respondió bien. Intente de nuevo.', 502); }
+  clearTimeout(limite);
   if (!data.ok) {
     const e = new ApiError(data.error || 'Error', data.status || 500, data.code);
     if (e.status === 401 && token && accion !== 'login') window.dispatchEvent(new CustomEvent('sesion-vencida'));
