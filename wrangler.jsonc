@@ -1,0 +1,9 @@
+// Configuración para publicar la app en Cloudflare (solo archivos estáticos; los datos siguen en Google)
+{
+  "name": "estructura-electoral-mis",
+  "compatibility_date": "2025-11-01",
+  "assets": {
+    "directory": "./",
+    "not_found_handling": "single-page-application"
+  }
+}
