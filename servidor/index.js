@@ -173,7 +173,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       resetUsuario: { roles: R, f: (u, d) => this.resetUsuario(u, d) },
       bitacora: { roles: ['admin'], f: () => ({ lista: this.q('SELECT fecha ts, usuario username, accion, detalle FROM bitacora ORDER BY id DESC LIMIT 300').map((b) => ({ ...b, ip: '' })) }) },
       // Frente y reverso se leen al mismo tiempo (la mitad de espera)
-      leerINE: { f: async (u, d) => { this.validarImagen(d.frente, true); this.validarImagen(d.reverso, false); const [a, b] = await Promise.all([this.google('int_leerINE', { frente: d.frente, reverso: '' }), d.reverso ? this.google('int_leerINE', { frente: d.reverso, reverso: '' }) : { frente: '' }]); return { frente: a.frente || '', reverso: b.frente || '' }; } },
+      leerINE: { f: async (u, d) => { this.validarImagen(d.frente, true); this.validarImagen(d.reverso, false); const [a, b] = await Promise.all([this.leerGoogle(d.frente), d.reverso ? this.leerGoogle(d.reverso) : { frente: '' }]); return { frente: a.frente || '', reverso: b.frente || '' }; } },
       pendientesGoogle: { roles: ['admin'], f: () => ({ pendientes: this.uno('SELECT COUNT(*) n FROM tareas').n }) },
     };
   }
@@ -878,6 +878,14 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     delete j.ok;
     return j;
   }
+  // Lector de Google con un reintento: con mucha gente a la vez Google puede rechazar por un momento ("demasiadas a la vez")
+  async leerGoogle(b64) {
+    try { return await this.google('int_leerINE', { frente: b64, reverso: '' }); } catch (e) {
+      if (e.status && e.status < 500 && e.status !== 429) throw e;
+      await new Promise((r) => setTimeout(r, 700 + Math.random() * 1500));
+      return this.google('int_leerINE', { frente: b64, reverso: '' });
+    }
+  }
   filaGoogle(r) {
     return { folio: r.folio, uuid: r.uuid, seccion: r.seccion, distrito: r.distrito, municipio: r.municipio, rol: r.rol, calidad: r.calidad || '', casilla_id: r.casilla_id || '',
       capturador_id: r.capturador_id, creado: r.creado, clave: r.clave, nombre: r.nombre, paterno: r.paterno || '', materno: r.materno || '', curp: r.curp || '',
@@ -909,9 +917,14 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
         const r = this.uno('SELECT r.*, s.df_nombre FROM registros r LEFT JOIN secciones s ON s.seccion = r.seccion WHERE r.uuid = ?', t.uuid);
         if (r) {
           if (t.tipo === 'guardar') {
-            const res = await this.google('int_guardar', { r: this.filaGoogle(r), frente: this.leerFotoPend(t.uuid, 'frente') || d.frente || '', reverso: this.leerFotoPend(t.uuid, 'reverso') || d.reverso || '' });
-            this.run('UPDATE registros SET carpeta = ?, foto_frente = ?, foto_reverso = ? WHERE uuid = ?', res.carpeta || '', res.foto_frente || '', res.foto_reverso || '', t.uuid);
-            this.run('DELETE FROM fotos_pend WHERE uuid = ?', t.uuid);
+            const res = await this.google('int_guardar', { r: this.filaGoogle(r), nuevo: t.intentos === 0 && !r.carpeta,
+              frente: this.leerFotoPend(t.uuid, 'frente') || d.frente || '', reverso: this.leerFotoPend(t.uuid, 'reverso') || d.reverso || '' });
+            // El expediente se apunta aunque la Hoja haya fallado: así el reintento ya no lo vuelve a crear
+            if (res.carpeta || res.foto_frente || res.foto_reverso || r.carpeta) {
+              this.run('UPDATE registros SET carpeta = ?, foto_frente = ?, foto_reverso = ? WHERE uuid = ?', res.carpeta || r.carpeta || '', res.foto_frente || r.foto_frente || '', res.foto_reverso || r.foto_reverso || '', t.uuid);
+              this.run('DELETE FROM fotos_pend WHERE uuid = ?', t.uuid);
+            }
+            if (res.hoja === false) throw new Error('Hoja: ' + (res.error_hoja || 'no se pudo escribir'));
           } else await this.google('int_actualizar', { r: this.filaGoogle(r) });
         }
       }
