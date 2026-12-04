@@ -49,7 +49,7 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
       <div class="paso-titulo">${esFrente ? 'Foto del FRENTE de la INE' : 'Foto del REVERSO de la INE'}</div>
       <p class="muted">${esFrente ? 'Donde viene la foto y el nombre.' : 'Donde vienen los códigos de barras y las letras con <<<.'} Ponga la credencial sobre algo oscuro, con buena luz y sin reflejos.</p>
       <label class="foto-zona" id="zona">
-        ${url ? html`<img src="${url}" alt="Foto ${lado}">` : html`<span class="ico">📷</span><span>Toque aquí para tomar la foto</span><small class="muted">Le aparecerá un recuadro verde: acomode la INE dentro</small>`}
+        ${url ? html`<img src="${url}" alt="Foto ${lado}">` : html`<span class="ico">📷</span><span>Toque aquí para tomar la foto</span>${camaraDisponible() ? html`<small class="muted">Le aparecerá un recuadro verde: acomode la INE dentro</small>` : ''}`}
         <input type="file" accept="image/*" capture="environment" id="foto">
       </label>
       ${url ? html`<p class="centro small muted">¿Salió borrosa? Toque la foto para repetirla.</p>` : ''}

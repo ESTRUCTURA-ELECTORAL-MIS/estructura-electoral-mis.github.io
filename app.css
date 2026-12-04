@@ -223,13 +223,16 @@ dialog .dlg-c { padding: 18px; max-height: 85vh; overflow: auto; }
 
 /* Cámara con recuadro verde para la INE */
 .con-camara, .con-camara body { overflow: hidden; }
-.camara { position: fixed; inset: 0; z-index: 1000; background: #000; color: #fff; display: flex; flex-direction: column; }
-.camara video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.cam-guia { position: absolute; inset: 0 0 112px 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; pointer-events: none; }
+.camara { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1000; background: #000; color: #fff; display: flex; flex-direction: column; }
+.camara video { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
+.cam-guia { position: absolute; top: 0; right: 0; bottom: 112px; left: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; pointer-events: none; }
 .cam-titulo { position: relative; z-index: 1; font-weight: 800; font-size: 1.25rem; text-shadow: 0 1px 4px rgba(0,0,0,.8); margin: 0; }
 .cam-ayuda { position: relative; z-index: 1; font-size: 1.05rem; font-weight: 600; background: rgba(0,0,0,.45); padding: 6px 12px; border-radius: 10px; text-align: center; text-shadow: 0 1px 4px rgba(0,0,0,.8); margin: 0; max-width: 22rem; }
-/* Proporción real de la credencial (85.6 × 54 mm); afuera se oscurece */
-.cam-marco { position: relative; width: min(90vw, 560px, calc((100dvh - 290px) * 1.586)); aspect-ratio: 85.6 / 54; border: 3px solid #22c55e; border-radius: 16px; box-shadow: 0 0 0 100vmax rgba(0,0,0,.55); }
+/* Proporción real de la credencial (85.6 × 54 mm); afuera se oscurece. Tamaño con respaldo para celulares viejos */
+.cam-marco { position: relative; flex-shrink: 0; width: 88vw; height: 55.5vw; width: min(88vw, 560px); height: calc(min(88vw, 560px) * 0.6308); border: 3px solid #22c55e; border-radius: 16px; box-shadow: 0 0 0 100vmax rgba(0,0,0,.55); }
+@supports (height: 100dvh) {
+  .cam-marco { width: min(88vw, 560px, calc((100dvh - 290px) * 1.586)); height: calc(min(88vw, 560px, calc((100dvh - 290px) * 1.586)) * 0.6308); }
+}
 .cam-marco i { position: absolute; width: 34px; height: 34px; border: 7px solid #22c55e; }
 .cam-marco i:nth-child(1) { top: -8px; left: -8px; border-right: 0; border-bottom: 0; border-top-left-radius: 18px; }
 .cam-marco i:nth-child(2) { top: -8px; right: -8px; border-left: 0; border-bottom: 0; border-top-right-radius: 18px; }
@@ -243,6 +246,17 @@ dialog .dlg-c { padding: 18px; max-height: 85vh; overflow: auto; }
 .cam-disparo { width: 76px; height: 76px; border-radius: 50%; border: 5px solid #fff; background: #22c55e; cursor: pointer; }
 .cam-disparo:disabled { background: #6b6b6b; }
 .cam-disparo:active { transform: scale(.94); }
-.camara.flash::after { content: ''; position: absolute; inset: 0; background: #fff; opacity: .7; animation: cam-flash .3s forwards; pointer-events: none; z-index: 3; }
+.camara.flash::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: #fff; opacity: .7; animation: cam-flash .3s forwards; pointer-events: none; z-index: 3; }
 @keyframes cam-flash { to { opacity: 0; } }
 .foto-zona small { font-weight: 500; }
+/* Celular acostado: barra más baja, sin texto de ayuda, recuadro más grande */
+@media (orientation: landscape) and (max-height: 520px) {
+  .cam-barra { height: 84px; }
+  .cam-guia { bottom: 84px; gap: 8px; padding: 8px; }
+  .cam-ayuda { display: none; }
+  .cam-titulo { font-size: 1.05rem; }
+  .cam-disparo { width: 64px; height: 64px; }
+  .cam-aviso { bottom: 92px; }
+  .cam-marco { width: 60vh; height: 37.8vh; width: calc((100vh - 140px) * 1.586); height: calc(100vh - 140px); }
+  @supports (height: 100dvh) { .cam-marco { width: calc((100dvh - 140px) * 1.586); height: calc(100dvh - 140px); } }
+}
