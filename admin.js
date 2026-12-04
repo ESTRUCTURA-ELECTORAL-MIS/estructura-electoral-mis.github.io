@@ -465,7 +465,7 @@ export async function vistaCatalogo(el, ctx, aviso) {
     ${aviso ? raw(aviso) : ''}
     <div class="tarjeta">
       <h2>Agregar o actualizar casillas</h2>
-      <p class="small muted">Suba el Excel del listado de ubicación de casillas (se lee en esta computadora y se guarda en su Hoja de Google; tarda 1 a 2 minutos). Cada elección se guarda por separado: cargar una <b>no borra</b> las otras, y los registros ya capturados se conservan.</p>
+      <p class="small muted">Suba el Excel del listado de ubicación de casillas (se lee en esta computadora y se guarda en el sistema; tarda 1 a 2 minutos). Cada elección se guarda por separado: cargar una <b>no borra</b> las otras, y los registros ya capturados se conservan.</p>
       <label class="campo"><span>¿De qué elección es el archivo?</span><select id="proc">
         <option value="2024">Proceso Local 2023-2024</option><option value="2025">Elección Judicial 2025</option><option value="2027">Proceso Electoral 2026-2027</option></select></label>
       <label class="campo"><span>Archivo Excel (.xlsx)</span><input type="file" id="arch" accept=".xlsx"></label>

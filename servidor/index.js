@@ -3,7 +3,7 @@
 // - Google (Apps Script) conserva los expedientes con fotos de INE y una copia de cada registro en la Hoja (se envía en segundo plano).
 import { DurableObject } from 'cloudflare:workers';
 
-const cabeceras = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+const cabeceras = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const respuesta = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: cabeceras });
 
 export default {
@@ -50,6 +50,7 @@ const curpValida = (c) => RE_CURP.test(c || '') && curpDigito(c.slice(0, 17)) ==
 const enc = new TextEncoder();
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_');
+const desdeB64url = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 async function sha256hex(s) { return hex(await crypto.subtle.digest('SHA-256', enc.encode(s))); }
 // Mismo método que se usaba en Google, para que las contraseñas actuales sigan sirviendo
 async function hashPass(pass, sal) { let h = sal + '|' + pass; for (let i = 0; i < 200; i++) h = await sha256hex(h + sal); return h; }
@@ -172,11 +173,16 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       resetUsuario: { roles: R, f: (u, d) => this.resetUsuario(u, d) },
       bitacora: { roles: ['admin'], f: () => ({ lista: this.q('SELECT fecha ts, usuario username, accion, detalle FROM bitacora ORDER BY id DESC LIMIT 300').map((b) => ({ ...b, ip: '' })) }) },
       // Frente y reverso se leen al mismo tiempo (la mitad de espera)
-      leerINE: { f: async (u, d) => { const [a, b] = await Promise.all([this.google('int_leerINE', { frente: d.frente, reverso: '' }), d.reverso ? this.google('int_leerINE', { frente: d.reverso, reverso: '' }) : { frente: '' }]); return { frente: a.frente || '', reverso: b.frente || '' }; } },
+      leerINE: { f: async (u, d) => { this.validarImagen(d.frente, true); this.validarImagen(d.reverso, false); const [a, b] = await Promise.all([this.google('int_leerINE', { frente: d.frente, reverso: '' }), d.reverso ? this.google('int_leerINE', { frente: d.reverso, reverso: '' }) : { frente: '' }]); return { frente: a.frente || '', reverso: b.frente || '' }; } },
       pendientesGoogle: { roles: ['admin'], f: () => ({ pendientes: this.uno('SELECT COUNT(*) n FROM tareas').n }) },
     };
   }
 
+  validarImagen(b, obligatoria) {
+    if (!b) { if (obligatoria) throw fallo(400, 'Falta la foto'); return; }
+    if (typeof b !== 'string' || !b.startsWith('/9j/')) throw fallo(400, 'La foto no es una imagen válida');
+    if (b.length > 8 * 1024 * 1024) throw fallo(400, 'La foto es demasiado grande. Tómela otra vez.');
+  }
   bitacora(u, accion, detalle) {
     try {
       this.run('INSERT INTO bitacora (fecha, usuario, accion, detalle) VALUES (?,?,?,?)', ahora(), u ? u.usuario : '', accion, detalle ? String(detalle).slice(0, 300) : '');
@@ -185,16 +191,20 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   }
 
   // ------------------------------------------------------------------ sesión
+  llave() {
+    if (!this.llaveP) this.llaveP = crypto.subtle.importKey('raw', enc.encode(this.env.SECRETO_SESION), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+    return this.llaveP;
+  }
   async firmar(obj) {
     const p = b64url(enc.encode(JSON.stringify(obj)));
-    const key = await crypto.subtle.importKey('raw', enc.encode(this.env.SECRETO_SESION), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    return p + '.' + b64url(await crypto.subtle.sign('HMAC', key, enc.encode(p)));
+    return p + '.' + b64url(await crypto.subtle.sign('HMAC', await this.llave(), enc.encode(p)));
   }
   async autenticar(token) {
     const partes = String(token || '').split('.');
     if (partes.length !== 2) throw fallo(401, 'Inicie sesión');
-    const key = await crypto.subtle.importKey('raw', enc.encode(this.env.SECRETO_SESION), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    if (b64url(await crypto.subtle.sign('HMAC', key, enc.encode(partes[0]))) !== partes[1]) throw fallo(401, 'Sesión no válida. Vuelva a entrar.');
+    // Comparación de tiempo constante (verify), para que la firma no se pueda adivinar midiendo tiempos
+    let firma; try { firma = desdeB64url(partes[1]); } catch { throw fallo(401, 'Sesión no válida. Vuelva a entrar.'); }
+    if (!(await crypto.subtle.verify('HMAC', await this.llave(), firma, enc.encode(partes[0])))) throw fallo(401, 'Sesión no válida. Vuelva a entrar.');
     let d;
     try { d = JSON.parse(atob(partes[0].replace(/-/g, '+').replace(/_/g, '/'))); } catch { throw fallo(401, 'Sesión no válida. Vuelva a entrar.'); }
     if (d.exp < Date.now()) throw fallo(401, 'Sesión vencida. Vuelva a entrar.');
@@ -224,7 +234,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const r = this.uno('SELECT * FROM usuarios WHERE usuario = ?', usuario);
     if (!r || Number(r.activo) !== 1 || (await hashPass(String(d.password || ''), String(r.sal))) !== String(r.hash)) {
       const n = f && f.hasta > Date.now() ? f.n + 1 : 1;
-      this.run('INSERT OR REPLACE INTO fallos (usuario, n, hasta) VALUES (?,?,?)', usuario, n, Date.now() + 15 * 60000);
+      this.run('INSERT OR REPLACE INTO fallos (usuario, n, hasta) VALUES (?,?,?)', usuario.slice(0, 60), n, Date.now() + 15 * 60000);
+      if (Math.random() < 0.02) this.run('DELETE FROM fallos WHERE hasta < ?', Date.now()); // limpia intentos viejos
       this.bitacora({ usuario }, 'login_fallido');
       throw fallo(401, 'Usuario o contraseña incorrectos');
     }
@@ -453,10 +464,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       capturado: /^\d{4}-\d{2}-\d{2}T/.test(d.capturado_at || '') ? d.capturado_at : creado,
       nombre: mayus(d.nombre, 80), paterno: mayus(d.paterno, 60), materno: mayus(d.materno, 60), curp, domicilio: mayus(d.domicilio, 300), telefono: soloTel(d.telefono) };
     const fotos = (d.frente || d.reverso) ? { frente: d.frente || '', reverso: d.reverso || '' } : null;
-    if (fotos) for (const b of [fotos.frente, fotos.reverso]) {
-      if (b && !b.startsWith('/9j/')) throw fallo(400, 'La foto no es una imagen válida');
-      if (b && b.length > 8 * 1024 * 1024) throw fallo(400, 'La foto es demasiado grande. Tómela otra vez.');
-    }
+    if (fotos) for (const b of [fotos.frente, fotos.reverso]) this.validarImagen(b, false);
     let folio;
     this.ctx.storage.transactionSync(() => {
       this.run(`INSERT INTO registros (uuid, clave, seccion, distrito, municipio, distrito_federal, rol, calidad, casilla_id, capturador_id, capturador, creado, creado_dia,
