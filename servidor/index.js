@@ -170,7 +170,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       borrarUsuario: { roles: R, f: (u, d) => this.borrarUsuario(u, d) },
       resetUsuario: { roles: R, f: (u, d) => this.resetUsuario(u, d) },
       bitacora: { roles: ['admin'], f: () => ({ lista: this.q('SELECT fecha ts, usuario username, accion, detalle FROM bitacora ORDER BY id DESC LIMIT 300').map((b) => ({ ...b, ip: '' })) }) },
-      leerINE: { f: (u, d) => this.google('int_leerINE', { frente: d.frente, reverso: d.reverso }) },
+      // Frente y reverso se leen al mismo tiempo (la mitad de espera)
+      leerINE: { f: async (u, d) => { const [a, b] = await Promise.all([this.google('int_leerINE', { frente: d.frente, reverso: '' }), d.reverso ? this.google('int_leerINE', { frente: d.reverso, reverso: '' }) : { frente: '' }]); return { frente: a.frente || '', reverso: b.frente || '' }; } },
       pendientesGoogle: { roles: ['admin'], f: () => ({ pendientes: this.uno('SELECT COUNT(*) n FROM tareas').n }) },
     };
   }

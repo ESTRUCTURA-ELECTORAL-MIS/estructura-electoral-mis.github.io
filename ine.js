@@ -115,16 +115,16 @@ function leerMRZ(lineas) {
       if (/^\d{13}$/.test(num)) r.seccion = num.slice(0, 4);
     }
   }
-  // Línea del nombre: letras y '<', con '<<' separando apellidos de nombres
-  for (const x of l) {
-    if (/^[A-Z<]{10,}$/.test(x) && /<<[A-Z]/.test(x) && !/MEX/.test(x.slice(0, 5))) {
-      const [aps, noms] = x.replace(/<+$/, '').split(/<<+/);
-      const ap = (aps || '').split('<').filter(Boolean);
-      const nm = (noms || '').split('<').filter(Boolean);
-      if (ap.length && nm.length) {
-        r.paterno = ap[0]; r.materno = ap.slice(1).join(' '); r.nombre = nm.join(' ');
-        break;
-      }
+  // Línea del nombre: PATERNO<MATERNO<<NOMBRE<NOMBRE. El OCR a veces mete espacios o la junta con la línea anterior.
+  for (const crudo of lineas) {
+    const x = crudo.replace(/[«‹]/g, '<').replace(/[^A-Z<\s]/g, ' ');
+    const m = x.match(/([A-Z][A-Z]+(?:[\s<]+[A-Z]+)*)\s*<<+\s*([A-Z]+(?:[\s<]+[A-Z]+)*)[\s<]*$/);
+    if (!m || /^\s*[I1][DO0]MEX/.test(crudo)) continue;
+    const ap = m[1].split(/[\s<]+/).filter((w) => w && !/^(MEX|INE)$/.test(w));
+    const nm = m[2].split(/[\s<]+/).filter(Boolean);
+    if (ap.length && ap.length <= 4 && nm.length) {
+      r.paterno = ap[0]; r.materno = ap.slice(1).join(' '); r.nombre = nm.join(' ');
+      break;
     }
   }
   return r;
@@ -132,7 +132,7 @@ function leerMRZ(lineas) {
 
 const ETIQUETAS = /^(NOMBRE|DOMICILIO|CLAVE|CURP|ANO|AÑO|SECCION|VIGENCIA|FECHA|SEXO|EDAD|REGISTRO|ESTADO|MUNICIPIO|LOCALIDAD|EMISION|INSTITUTO|MEXICO|CREDENCIAL|PARA VOTAR)\b/;
 
-function bloqueTras(lineas, etiquetaRe, max) {
+function bloqueTras(lineas, etiquetaRe, max, saltar) {
   const i = lineas.findIndex((x) => etiquetaRe.test(x));
   if (i < 0) return [];
   const out = [];
@@ -140,7 +140,7 @@ function bloqueTras(lineas, etiquetaRe, max) {
   if (enMisma.length > 2 && !ETIQUETAS.test(enMisma)) out.push(enMisma);
   for (let j = i + 1; j < lineas.length && out.length < max; j++) {
     const x = lineas[j].trim();
-    if (!x) continue;
+    if (!x || (saltar && saltar.test(x))) continue;
     if (ETIQUETAS.test(x) || /CLAVE DE ELECTOR|CURP|SECCI/.test(x)) break;
     out.push(x);
   }
@@ -170,10 +170,11 @@ export function parseINE(textoFrente = '', textoReverso = '') {
   if (out.seccion && mrz.seccion && out.seccion !== mrz.seccion) out.avisos.push(`Sección: el frente dice ${out.seccion} y el reverso ${mrz.seccion}. Revise.`);
 
   // Nombre: del frente (3 líneas tras NOMBRE) o de la MRZ del reverso
-  const bn = bloqueTras(lineasF, /^NOMBRE\b/, 4).map(limpiaNombre).filter((x) => x.length > 1);
+  const bn = bloqueTras(lineasF, /^NOMBRE\b/, 4, /^(SEXO|EDAD)\b\s*\S{0,2}$/).map(limpiaNombre).filter((x) => x.length > 1);
   if (bn.length >= 3) { out.paterno = bn[0]; out.materno = bn[1]; out.nombre = bn.slice(2).join(' '); }
   else if (bn.length === 2) { out.paterno = bn[0]; out.nombre = bn[1]; }
-  if (mrz.paterno && (!out.paterno || !out.nombre)) { out.paterno = mrz.paterno; out.materno = mrz.materno; out.nombre = mrz.nombre; }
+  // Si el frente no trae las 3 líneas (o vienen juntas), el reverso dice exactamente cuáles son apellidos y cuál el nombre
+  if (mrz.paterno && (bn.length < 3 || !out.nombre)) { out.paterno = mrz.paterno; out.materno = mrz.materno; out.nombre = mrz.nombre; }
 
   // CURP (tiene dígito verificador) y clave de elector, comparando con las letras del nombre
   const lc = letrasCurp(out.paterno, out.materno, out.nombre);
@@ -196,7 +197,6 @@ export function parseINE(textoFrente = '', textoReverso = '') {
 
   // Revisiones cruzadas
   if (out.clave && out.curp && out.clave.slice(6, 12) !== out.curp.slice(4, 10)) out.avisos.push('La fecha de nacimiento de la clave y la CURP no coinciden. Revise ambas.');
-  if (out.clave && out.clave.slice(12, 14) !== '16') out.avisos.push('La clave de elector no es de Michoacán (16). Verifique.');
   if (out.clave && lk && out.clave.slice(0, 6) !== lk) out.avisos.push(`Revise la clave: sus primeras letras (${out.clave.slice(0, 6)}) no corresponden al nombre (${lk}).`);
   return out;
 }
