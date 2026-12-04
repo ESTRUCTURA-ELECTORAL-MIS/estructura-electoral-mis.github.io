@@ -95,7 +95,8 @@ export async function vistaPanel(el, ctx) {
       <div class="kpi"><div class="v">${num(r.rg)}</div><div class="l">RG</div></div>
       <div class="kpi"><div class="v">${num(r.rp)}</div><div class="l">RP</div></div>
       <div class="kpi"><div class="v">${num(r.firma + r.apoyo)}</div><div class="l">Firma / apoyo</div></div>
-      <div class="kpi"><div class="v">${num(r.capturadores)}</div><div class="l">Capturadores activos</div></div>`);
+      <div class="kpi"><div class="v">${num(r.capturadores)}</div><div class="l">Capturadores activos</div></div>
+      ${r.uso ? usoServidor(r) : ''}`);
   } catch (e) { render($('#kpis', el), html`<div class="aviso mal">${e.message}</div>`); }
 
   const t = $('#tabla', el);
@@ -110,6 +111,18 @@ export async function vistaPanel(el, ctx) {
       else dialogoCasillas(fila, st.proceso);
     });
   } catch (e) { render(t, html`<div class="aviso mal">${e.message}</div>`); }
+}
+
+// Solo el administrador: cuánto se ha usado hoy del plan gratis de Cloudflare (se reinicia a las 6:00 p. m. de Michoacán)
+function usoServidor(r) {
+  const u = r.uso, max = Math.max(u.pct_escrituras, u.pct_peticiones, u.pct_lecturas);
+  const tono = max >= 85 ? 'mal' : max >= 60 ? 'ambar' : '';
+  const linea = (t, p) => html`<div class="small">${t}: <b>${p}%</b></div><div class="barra" style="height:8px;margin:2px 0 6px"><i style="width:${p}%"></i></div>`;
+  return html`<div class="kpi" style="grid-column:1/-1">
+    <div class="l" style="margin-bottom:6px"><b>Uso de hoy del servidor (plan gratis)</b>${r.pendientes_google ? html` · ${num(r.pendientes_google)} pendientes de pasar a Google` : ''}</div>
+    ${linea('Escrituras', u.pct_escrituras)}${linea('Peticiones', u.pct_peticiones)}${linea('Lecturas', u.pct_lecturas)}
+    ${tono ? html`<div class="aviso ${tono}" style="margin-top:6px">${max >= 85 ? 'Casi se llega al límite de hoy. Si se pasa, los celulares guardan lo capturado y lo envían solos cuando se reinicie (6:00 p. m.). Conviene contratar el plan de $5 dólares al mes.' : 'Hoy va alto el uso. Si esto se repite seguido, conviene contratar el plan de $5 dólares al mes.'}</div>` : ''}
+  </div>`;
 }
 
 function tablaCobertura(t, datos, st, onClick) {

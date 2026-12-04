@@ -12,7 +12,12 @@ export default {
     if (url.pathname === '/api/exec') {
       if (req.method !== 'POST') return respuesta({ ok: false, status: 405, error: 'Método no permitido' }, 405);
       const base = env.BASE.get(env.BASE.idFromName('principal'));
-      return base.fetch(req); // el cuerpo pasa directo, sin procesarlo aquí
+      try { return await base.fetch(req); } // el cuerpo pasa directo, sin procesarlo aquí
+      catch (e) {
+        console.error('base', e && e.message);
+        // El celular conserva lo capturado y lo vuelve a enviar solo
+        return respuesta({ ok: false, status: 503, error: 'El servidor está ocupado. Lo capturado se guarda en el celular y se enviará solo en un rato.', code: 'OCUPADO' }, 503);
+      }
     }
     return env.ASSETS.fetch(req);
   },
@@ -71,7 +76,34 @@ export class Base extends DurableObject {
   q(s, ...p) { const c = this.sql.exec(s, ...p); const r = c.toArray(); this.medir(c); return r; }
   uno(s, ...p) { return this.q(s, ...p)[0] || null; }
   run(s, ...p) { const c = this.sql.exec(s, ...p); c.toArray(); this.medir(c); }
-  medir(c) { if (this.env.MEDIR) { this.lect = (this.lect || 0) + c.rowsRead; this.escr = (this.escr || 0) + c.rowsWritten; } }
+  medir(c) {
+    this.lect = (this.lect || 0) + c.rowsRead; this.escr = (this.escr || 0) + c.rowsWritten;
+    const u = this.usoHoy(); u.l += c.rowsRead; u.e += c.rowsWritten;
+  }
+  // Uso del día (Cloudflare cuenta por día UTC). Se guarda cada 100 peticiones para no gastar escrituras.
+  usoHoy() {
+    const dia = new Date().toISOString().slice(0, 10);
+    if (!this.uso || this.uso.dia !== dia) {
+      let g = null;
+      try { const c = this.sql.exec('SELECT v FROM meta WHERE k = ?', 'uso:' + dia).toArray()[0]; if (c) g = JSON.parse(c.v); } catch { /* */ }
+      this.uso = { dia, p: 0, e: 0, l: 0, ...(g || {}), sinGuardar: 0 };
+    }
+    return this.uso;
+  }
+  contarPeticion() {
+    const u = this.usoHoy(); u.p++;
+    if (++u.sinGuardar >= 100 || Date.now() - (u.guardado || 0) > 60000) this.guardarUso();
+  }
+  guardarUso() {
+    const u = this.usoHoy(); u.sinGuardar = 0; u.guardado = Date.now();
+    try { this.sql.exec('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)', 'uso:' + u.dia, JSON.stringify({ p: u.p, e: u.e, l: u.l })); } catch { /* */ }
+  }
+  usoPublico() {
+    const u = this.usoHoy();
+    const pct = (x, lim) => Math.min(100, Math.round((x / lim) * 1000) / 10);
+    return { dia: u.dia, peticiones: u.p, escrituras: u.e, lecturas: u.l,
+      pct_peticiones: pct(u.p, 100000), pct_escrituras: pct(u.e, 100000), pct_lecturas: pct(u.l, 5000000) };
+  }
 
   crearTablas() {
     this.sql.exec(`
@@ -92,8 +124,6 @@ CREATE TABLE IF NOT EXISTS registros (folio INTEGER PRIMARY KEY AUTOINCREMENT, u
   telefono TEXT DEFAULT '', permiso TEXT DEFAULT 'SÍ', foto_frente TEXT DEFAULT '', foto_reverso TEXT DEFAULT '', carpeta TEXT DEFAULT '', actualizado TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS ix_reg_cap ON registros(capturador_id, folio);
 CREATE INDEX IF NOT EXISTS ix_reg_zona ON registros(distrito, municipio, seccion);
-CREATE INDEX IF NOT EXISTS ix_reg_df ON registros(distrito_federal);
-CREATE INDEX IF NOT EXISTS ix_reg_cas ON registros(casilla_id);
 CREATE TABLE IF NOT EXISTS agg_seccion (seccion INTEGER PRIMARY KEY, distrito INTEGER, municipio TEXT, distrito_federal INTEGER,
   registros INTEGER DEFAULT 0, rc INTEGER DEFAULT 0, rg INTEGER DEFAULT 0, rp INTEGER DEFAULT 0, firma INTEGER DEFAULT 0, apoyo INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS agg_capturador (capturador_id INTEGER PRIMARY KEY, registros INTEGER DEFAULT 0, rc INTEGER DEFAULT 0, ultimo TEXT DEFAULT '');
@@ -103,9 +133,8 @@ CREATE TABLE IF NOT EXISTS agg_casilla (casilla_id TEXT PRIMARY KEY, proceso TEX
 CREATE TABLE IF NOT EXISTS rc_seccion (proceso TEXT, seccion INTEGER, con_rc INTEGER DEFAULT 0, completas INTEGER DEFAULT 0, PRIMARY KEY (proceso, seccion));
 CREATE TABLE IF NOT EXISTS bitacora (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT, usuario TEXT, accion TEXT, detalle TEXT);
 CREATE TABLE IF NOT EXISTS fallos (usuario TEXT PRIMARY KEY, n INTEGER, hasta INTEGER);
-CREATE TABLE IF NOT EXISTS tareas (id INTEGER PRIMARY KEY AUTOINCREMENT, tipo TEXT, uuid TEXT, datos TEXT, intentos INTEGER DEFAULT 0, proximo INTEGER DEFAULT 0, error TEXT DEFAULT '');
-CREATE INDEX IF NOT EXISTS ix_tareas ON tareas(proximo, id);
-CREATE INDEX IF NOT EXISTS ix_tareas_uuid ON tareas(uuid, id);
+CREATE TABLE IF NOT EXISTS tareas (id INTEGER PRIMARY KEY AUTOINCREMENT, tipo TEXT, uuid TEXT, datos TEXT, intentos INTEGER DEFAULT 0, proximo INTEGER DEFAULT 0, error TEXT DEFAULT '',
+  frente BLOB, reverso BLOB);
 CREATE TABLE IF NOT EXISTS fotos_pend (uuid TEXT, lado TEXT, parte INTEGER, data BLOB, PRIMARY KEY (uuid, lado, parte));
 CREATE INDEX IF NOT EXISTS ix_cas_zona ON casillas(distrito, municipio, seccion, tipo);
 CREATE INDEX IF NOT EXISTS ix_cas_df ON casillas(distrito_federal, seccion, tipo);
@@ -113,6 +142,10 @@ CREATE INDEX IF NOT EXISTS ix_cs_zona ON cas_seccion(proceso, distrito, municipi
 CREATE INDEX IF NOT EXISTS ix_agg_zona ON agg_seccion(distrito, municipio);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 `);
+    // Ajustes para gastar menos del plan gratis (una sola vez): índices que no hacen falta y fotos dentro de la tarea
+    this.sql.exec('DROP INDEX IF EXISTS ix_reg_cas; DROP INDEX IF EXISTS ix_reg_df; DROP INDEX IF EXISTS ix_tareas; DROP INDEX IF EXISTS ix_tareas_uuid;');
+    const cols = this.sql.exec('PRAGMA table_info(tareas)').toArray().map((c) => c.name);
+    if (!cols.includes('frente')) this.sql.exec('ALTER TABLE tareas ADD COLUMN frente BLOB; ALTER TABLE tareas ADD COLUMN reverso BLOB;');
   }
 
   // ------------------------------------------------------------------ entrada
@@ -121,6 +154,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     try {
       const body = await req.json();
       this.lect = 0; this.escr = 0;
+      this.contarPeticion();
       res = await this.manejar(body || {});
       if (this.env.MEDIR && res) { res._lect = this.lect; res._escr = this.escr; }
       if (res && res.ok === undefined) res.ok = true;
@@ -415,13 +449,20 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (conDia) this.run(`INSERT INTO agg_dia (dia, seccion, capturador_id, distrito, municipio, distrito_federal, n) VALUES (?,?,?,?,?,?,?)
       ON CONFLICT(dia, seccion, capturador_id) DO UPDATE SET n = n + excluded.n`, r.creado_dia, r.seccion, r.capturador_id, r.distrito, r.municipio, r.distrito_federal || 0, signo);
   }
-  recontarCasilla(casillaId) {
-    if (!casillaId) return;
-    const c = this.uno('SELECT proceso, seccion FROM casillas WHERE id = ?', casillaId) || { proceso: procesoDeId(casillaId), seccion: Number(seccionDeId(casillaId)) };
-    const x = this.uno(`SELECT COUNT(*) n, COALESCE(SUM(calidad = 'propietario'),0) prop, COALESCE(SUM(calidad = 'suplente'),0) sup FROM registros WHERE casilla_id = ? AND rol = 'RC'`, casillaId);
-    this.run('INSERT OR REPLACE INTO agg_casilla (casilla_id, proceso, seccion, prop, sup, n) VALUES (?,?,?,?,?,?)', casillaId, c.proceso, c.seccion, x.prop, x.sup, x.n);
-    const s = this.uno('SELECT COALESCE(SUM(n > 0),0) con_rc, COALESCE(SUM(prop > 0 AND sup > 0),0) completas FROM agg_casilla WHERE proceso = ? AND seccion = ?', c.proceso, c.seccion);
-    this.run('INSERT OR REPLACE INTO rc_seccion (proceso, seccion, con_rc, completas) VALUES (?,?,?,?)', c.proceso, c.seccion, s.con_rc, s.completas);
+  // RC por casilla: se suma o resta directo (sin recorrer los registros)
+  contarCasilla(r, signo) {
+    const casillaId = r.casilla_id;
+    if (!casillaId || r.rol !== 'RC') return;
+    const ant = this.uno('SELECT proceso, seccion, prop, sup, n FROM agg_casilla WHERE casilla_id = ?', casillaId);
+    const c = ant || this.uno('SELECT proceso, seccion FROM casillas WHERE id = ?', casillaId) || { proceso: procesoDeId(casillaId), seccion: Number(seccionDeId(casillaId)) };
+    const a = ant || { prop: 0, sup: 0, n: 0 };
+    const nv = { prop: Math.max(0, a.prop + (r.calidad === 'propietario' ? signo : 0)), sup: Math.max(0, a.sup + (r.calidad === 'suplente' ? signo : 0)), n: Math.max(0, a.n + signo) };
+    this.run('INSERT OR REPLACE INTO agg_casilla (casilla_id, proceso, seccion, prop, sup, n) VALUES (?,?,?,?,?,?)', casillaId, c.proceso, c.seccion, nv.prop, nv.sup, nv.n);
+    const dCon = (nv.n > 0 ? 1 : 0) - (a.n > 0 ? 1 : 0);
+    const dCom = (nv.prop > 0 && nv.sup > 0 ? 1 : 0) - (a.prop > 0 && a.sup > 0 ? 1 : 0);
+    if (dCon || dCom) this.run(`INSERT INTO rc_seccion (proceso, seccion, con_rc, completas) VALUES (?,?,?,?)
+      ON CONFLICT(proceso, seccion) DO UPDATE SET con_rc = MAX(0, con_rc + excluded.con_rc), completas = MAX(0, completas + excluded.completas)`,
+      c.proceso, c.seccion, dCon, dCom);
   }
   recontarTodo() {
     this.ctx.storage.transactionSync(() => {
@@ -480,9 +521,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
         r.capturado, r.nombre, r.paterno, r.materno, r.curp, r.domicilio, r.telefono);
       folio = this.uno('SELECT folio FROM registros WHERE uuid = ?', uuid).folio;
       this.contar(r, +1, true);
-      this.recontarCasilla(casilla_id);
-      if (fotos) { this.fotoPend(uuid, 'frente', fotos.frente); this.fotoPend(uuid, 'reverso', fotos.reverso); }
-      this.encolar('guardar', uuid, {});
+      this.contarCasilla(r, +1);
+      this.encolar('guardar', uuid, {}, fotos);
     });
     return { id: uuid, folio, status: 201 };
   }
@@ -527,8 +567,13 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   registros(u, q) {
     const f = this.filtroRegistros(u, q);
     const limit = Math.min(Number(q.limit) || 50, 200), page = Math.max(Number(q.page) || 1, 1);
-    const filas = this.q(`SELECT r.*, s.df_nombre, (SELECT 1 FROM fotos_pend f WHERE f.uuid = r.uuid LIMIT 1) fotos_pendientes
-      FROM registros r LEFT JOIN secciones s ON s.seccion = r.seccion WHERE ${f.w} ORDER BY r.folio DESC LIMIT ? OFFSET ?`, ...f.p, limit, (page - 1) * limit);
+    const filas = this.q(`SELECT r.*, s.df_nombre FROM registros r LEFT JOIN secciones s ON s.seccion = r.seccion
+      WHERE ${f.w} ORDER BY r.folio DESC LIMIT ? OFFSET ?`, ...f.p, limit, (page - 1) * limit);
+    if (filas.some((r) => !r.carpeta)) {
+      const pend = new Set([...this.q("SELECT uuid FROM tareas WHERE tipo = 'guardar' AND (frente IS NOT NULL OR reverso IS NOT NULL)"),
+        ...this.q('SELECT DISTINCT uuid FROM fotos_pend')].map((x) => x.uuid));
+      for (const r of filas) if (!r.carpeta && pend.has(r.uuid)) r.fotos_pendientes = 1;
+    }
     return { total: this.totalRegistros(u, q), page, limit, registros: filas.map((r) => this.publicoRegistro(r)) };
   }
   registroVisible(u, uuid) {
@@ -542,6 +587,24 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (!b64) return;
     const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     for (let i = 0, k = 0; i < bin.length; i += 1048576, k++) this.run('INSERT OR REPLACE INTO fotos_pend (uuid, lado, parte, data) VALUES (?,?,?,?)', uuid, lado, k, bin.subarray(i, i + 1048576));
+  }
+  // Fotos que esperan subir a Google: van dentro de su tarea (1 sola fila). Si son muy grandes, en fotos_pend por pedazos.
+  fotosATarea(fotos) {
+    if (!fotos) return null;
+    const bin = (b64) => (b64 ? Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)) : null);
+    return { frente: bin(fotos.frente), reverso: bin(fotos.reverso) };
+  }
+  aB64(data) {
+    if (!data) return '';
+    const u8 = new Uint8Array(data); let txt = '';
+    for (let i = 0; i < u8.length; i += 32768) txt += String.fromCharCode.apply(null, u8.subarray(i, i + 32768));
+    return btoa(txt);
+  }
+  fotoDeTarea(uuid, lado, tareaId) {
+    const col = lado === 'reverso' ? 'reverso' : 'frente';
+    const t = tareaId ? this.uno(`SELECT ${col} d FROM tareas WHERE id = ?`, tareaId)
+      : this.uno(`SELECT ${col} d FROM tareas WHERE uuid = ? AND tipo = 'guardar' AND ${col} IS NOT NULL ORDER BY id LIMIT 1`, uuid);
+    return t && t.d ? this.aB64(t.d) : this.leerFotoPend(uuid, lado);
   }
   leerFotoPend(uuid, lado) {
     const partes = this.q('SELECT data FROM fotos_pend WHERE uuid = ? AND lado = ? ORDER BY parte', uuid, lado);
@@ -557,8 +620,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     this.bitacora(u, 'ver_foto', `folio ${r.folio} ${lado}`);
     if (id) return this.google('int_foto', { id });
     // Todavía no llega a Google: se muestra la que está esperando envío
-    const t = this.uno("SELECT datos FROM tareas WHERE uuid = ? AND tipo = 'guardar' ORDER BY id LIMIT 1", r.uuid);
-    const b = this.leerFotoPend(r.uuid, lado) || (t ? JSON.parse(t.datos)[lado] : '');
+    const b = this.fotoDeTarea(r.uuid, lado);
     if (!b) throw fallo(404, 'Sin foto');
     return { tipo: 'image/jpeg', data: b };
   }
@@ -575,7 +637,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     this.ctx.storage.transactionSync(() => {
       this.run('UPDATE registros SET rol = ?, calidad = ?, casilla_id = ?, telefono = ?, actualizado = ? WHERE folio = ?', nuevo.rol, nuevo.calidad, nuevo.casilla_id, nuevo.telefono, nuevo.actualizado, r.folio);
       this.contar(r, -1, false); this.contar(nuevo, +1, false);
-      this.recontarCasilla(r.casilla_id); if (cas !== r.casilla_id) this.recontarCasilla(cas);
+      this.contarCasilla(r, -1); this.contarCasilla(nuevo, +1);
       this.encolar('actualizar', r.uuid, {});
     });
     this.bitacora(u, 'editar_registro', 'folio ' + r.folio);
@@ -587,7 +649,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       this.run('DELETE FROM registros WHERE folio = ?', r.folio);
       this.run('DELETE FROM fotos_pend WHERE uuid = ?', r.uuid);
       this.contar(r, -1, true);
-      this.recontarCasilla(r.casilla_id);
+      this.contarCasilla(r, -1);
       this.encolar('borrar', r.uuid, { r: this.filaGoogle(r) });
     });
     this.bitacora(u, 'borrar_registro', 'folio ' + r.folio);
@@ -604,11 +666,17 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     // El tablero se guarda 60 segundos: muchos jefes viéndolo a la vez no cargan la base
     const k = 'panel|' + [u.rol, u.distrito, u.municipio, u.secciones, u.distrito_federal].join('|') + '|' + JSON.stringify(q);
     const m = this.memo[k];
-    if (m && m.hasta > Date.now()) return structuredClone(m.r);
-    for (const x of Object.keys(this.memo)) if (x.startsWith('panel|') && this.memo[x].hasta <= Date.now()) delete this.memo[x];
-    const r = this.panelSQL(u, q);
-    this.memo[k] = { r, hasta: Date.now() + 60000 };
-    return structuredClone(r);
+    let r;
+    if (m && m.hasta > Date.now()) r = structuredClone(m.r);
+    else {
+      for (const x of Object.keys(this.memo)) if (x.startsWith('panel|') && this.memo[x].hasta <= Date.now()) delete this.memo[x];
+      r = this.panelSQL(u, q);
+      this.memo[k] = { r, hasta: Date.now() + 60000 };
+      r = structuredClone(r);
+    }
+    // El administrador ve cuánto se ha usado hoy del plan gratis de Cloudflare
+    if (u.rol === 'admin' && String(q.nivel || 'resumen') === 'resumen' && r.lista) r.lista.uso = this.usoPublico();
+    return r;
   }
   panelSQL(u, q) {
     const nivel = String(q.nivel || 'resumen');
@@ -653,7 +721,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       const fu = u.rol === 'distrito' ? ' AND distrito = ?' : u.rol === 'municipal' ? ' AND municipio = ?' : '';
       let capt = this.q(`SELECT id, distrito, municipio FROM usuarios WHERE rol = 'capturador' AND activo = 1${fu}`, ...(u.rol === 'distrito' ? [u.distrito] : u.rol === 'municipal' ? [u.municipio] : []));
       if (u.rol === 'federal') capt = capt.filter((x) => this.capturadorEnFederal(x, u.distrito_federal));
-      return { lista: { ...t, capturadores: capt.length, catalogo: this.resumenCatalogo(proceso), proceso } };
+      return { lista: { ...t, capturadores: capt.length, catalogo: this.resumenCatalogo(proceso), proceso, pendientes_google: this.uno('SELECT COUNT(*) n FROM tareas').n } };
     }
     if (nivel === 'federales') lista.sort((a, b) => a.distrito_federal - b.distrito_federal);
     else lista.sort((a, b) => a.distrito - b.distrito || String(a.municipio).localeCompare(String(b.municipio)) || (a.seccion || 0) - (b.seccion || 0));
@@ -677,12 +745,26 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   // ------------------------------------------------------------------ exportar (por páginas)
   exportar(u, q) {
     const f = this.filtroRegistros(u, q);
-    const desde = Number(q.desde) || 0, cuantos = 4000;
+    const desde = Number(q.desde) || 0, cuantos = this.env.PRUEBA_LOCAL && Number(q.cuantos) > 0 ? Number(q.cuantos) : 4000;
     if (!desde) this.bitacora(u, 'exportar', JSON.stringify(q).slice(0, 200));
-    const total = this.totalRegistros(u, q);
-    const filas = this.q(`SELECT r.*, s.df_nombre, c.ubicacion cu, c.domicilio cd FROM registros r LEFT JOIN secciones s ON s.seccion = r.seccion
-      LEFT JOIN casillas c ON c.id = r.casilla_id WHERE ${f.w} ORDER BY r.distrito, r.municipio, r.seccion, r.folio LIMIT ? OFFSET ?`, ...f.p, cuantos, desde);
-    return { total, filas: filas.map((r) => [r.folio, r.clave, r.paterno, r.materno, r.nombre, r.curp, r.telefono, String(r.rol).toUpperCase(),
+    // Nombres de distritos federales en memoria (no se lee la tabla de secciones por cada fila)
+    if (!this.memo.dfNombre) this.memo.dfNombre = new Map(this.q('SELECT seccion, df_nombre FROM secciones').map((x) => [x.seccion, x.df_nombre]));
+    const dfN = this.memo.dfNombre;
+    // Con cursor ("tras" = última fila de la página anterior) cada página lee solo sus filas; "desde" queda para versiones viejas de la app
+    let tras = null;
+    try { tras = q.tras ? JSON.parse(q.tras) : null; } catch { tras = null; }
+    const conCursor = Array.isArray(tras) && tras.length === 4;
+    // El total solo en la primera página (contarlo en cada una gasta lecturas)
+    const total = conCursor ? Number(q.total) || 0 : this.totalRegistros(u, q);
+    const filas = conCursor
+      ? this.q(`SELECT r.*, c.ubicacion cu, c.domicilio cd FROM registros r
+        LEFT JOIN casillas c ON c.id = r.casilla_id WHERE ${f.w} AND (r.distrito, r.municipio, r.seccion, r.folio) > (?, ?, ?, ?)
+        ORDER BY r.distrito, r.municipio, r.seccion, r.folio LIMIT ?`, ...f.p, Number(tras[0]), String(tras[1]), Number(tras[2]), Number(tras[3]), cuantos)
+      : this.q(`SELECT r.*, c.ubicacion cu, c.domicilio cd FROM registros r
+        LEFT JOIN casillas c ON c.id = r.casilla_id WHERE ${f.w} ORDER BY r.distrito, r.municipio, r.seccion, r.folio LIMIT ? OFFSET ?`, ...f.p, cuantos, desde);
+    for (const r of filas) r.df_nombre = dfN.get(r.seccion) || '';
+    const ult = filas[filas.length - 1];
+    return { total, sig: ult ? JSON.stringify([ult.distrito, ult.municipio, ult.seccion, ult.folio]) : null, filas: filas.map((r) => [r.folio, r.clave, r.paterno, r.materno, r.nombre, r.curp, r.telefono, String(r.rol).toUpperCase(),
       String(r.calidad || '').toUpperCase(), r.distrito, r.distrito_federal ? `${r.distrito_federal}) ${r.df_nombre || ''}` : '', r.municipio, sec4(r.seccion),
       tipoDeId(r.casilla_id), r.casilla_id ? `${seccionDeId(r.casilla_id)}-${tipoDeId(r.casilla_id)}` : '', r.casilla_id ? (PROCESOS[procesoDeId(r.casilla_id)] || procesoDeId(r.casilla_id)) : '',
       r.cu || '', r.cd || '', r.domicilio, r.capturador, String(r.capturado || '').replace('T', ' ').slice(0, 16), r.permiso || 'SÍ']) };
@@ -893,21 +975,43 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       foto_frente: r.foto_frente || '', foto_reverso: r.foto_reverso || '', actualizado: r.actualizado || '', carpeta: r.carpeta || '',
       df_texto: r.distrito_federal ? `${r.distrito_federal}) ${r.df_nombre || ''}` : '' };
   }
-  encolar(tipo, uuid, datos) {
-    this.run('INSERT INTO tareas (tipo, uuid, datos, proximo) VALUES (?,?,?,?)', tipo, uuid, JSON.stringify(datos || {}), Date.now());
-    this.ctx.storage.setAlarm(Date.now() + 200);
+  encolar(tipo, uuid, datos, fotos) {
+    let f = this.fotosATarea(fotos);
+    // Una fila aguanta 2 MB: si las fotos pasan de eso, van por pedazos en fotos_pend
+    if (f && ((f.frente ? f.frente.length : 0) + (f.reverso ? f.reverso.length : 0)) > 1900000) {
+      this.fotoPend(uuid, 'frente', fotos.frente); this.fotoPend(uuid, 'reverso', fotos.reverso); f = null;
+    }
+    this.run('INSERT INTO tareas (tipo, uuid, datos, proximo, frente, reverso) VALUES (?,?,?,?,?,?)', tipo, uuid, JSON.stringify(datos || {}), Date.now(),
+      f && f.frente ? f.frente : null, f && f.reverso ? f.reverso : null);
+    this.programar(Date.now() + 1500);
+  }
+  // Una sola alarma a la vez (cada alarma cuenta como petición): se juntan los envíos de varios segundos
+  programar(cuando) {
+    if (this.alarmaPara && this.alarmaPara <= cuando && this.alarmaPara > Date.now() - 60000) return;
+    this.alarmaPara = cuando;
+    this.ctx.storage.setAlarm(cuando);
   }
   async alarm() {
+    this.alarmaPara = null;
+    this.contarPeticion();
+    this.lect = 0; this.escr = 0;
     const inicio = Date.now();
-    // Envía a Google de 5 en 5 (cada envío tarda unos segundos), durante máximo 2 minutos por turno
+    // Envía a Google de 5 en 5 (cada envío tarda unos segundos), durante máximo 2 minutos por turno.
+    // De cada registro solo va su tarea más vieja (guardar antes que actualizar o borrar).
     while (Date.now() - inicio < 120000) {
-      const lista = this.q(`SELECT * FROM tareas t WHERE t.proximo <= ? AND NOT EXISTS (SELECT 1 FROM tareas t2 WHERE t2.uuid = t.uuid AND t2.id < t.id)
-        ORDER BY t.id LIMIT 5`, Date.now());
+      const ahoraMs = Date.now(), vistos = new Set(), lista = [];
+      for (const t of this.q('SELECT id, tipo, uuid, datos, intentos, proximo FROM tareas ORDER BY id LIMIT 300')) {
+        if (vistos.has(t.uuid)) continue;
+        vistos.add(t.uuid);
+        if (t.proximo <= ahoraMs) lista.push(t);
+        if (lista.length >= 5) break;
+      }
       if (!lista.length) break;
       await Promise.all(lista.map((t) => this.enviarTarea(t)));
     }
     const sig = this.uno('SELECT MIN(proximo) p FROM tareas');
-    if (sig && sig.p) this.ctx.storage.setAlarm(Math.max(sig.p, Date.now() + 200));
+    if (sig && sig.p) this.programar(Math.max(sig.p, Date.now() + 1500));
+    if (this.env.MEDIR) console.log(`alarma: lecturas ${this.lect}, escrituras ${this.escr}`);
   }
   async enviarTarea(t) {
     try {
@@ -918,7 +1022,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
         if (r) {
           if (t.tipo === 'guardar') {
             const res = await this.google('int_guardar', { r: this.filaGoogle(r), nuevo: t.intentos === 0 && !r.carpeta,
-              frente: this.leerFotoPend(t.uuid, 'frente') || d.frente || '', reverso: this.leerFotoPend(t.uuid, 'reverso') || d.reverso || '' });
+              frente: r.carpeta ? '' : (this.fotoDeTarea(t.uuid, 'frente', t.id) || d.frente || ''), reverso: r.carpeta ? '' : (this.fotoDeTarea(t.uuid, 'reverso', t.id) || d.reverso || '') });
             // El expediente se apunta aunque la Hoja haya fallado: así el reintento ya no lo vuelve a crear
             if (res.carpeta || res.foto_frente || res.foto_reverso || r.carpeta) {
               this.run('UPDATE registros SET carpeta = ?, foto_frente = ?, foto_reverso = ? WHERE uuid = ?', res.carpeta || r.carpeta || '', res.foto_frente || r.foto_frente || '', res.foto_reverso || r.foto_reverso || '', t.uuid);
@@ -973,7 +1077,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (a === 'mig_estado') {
       const c = (t) => this.uno(`SELECT COUNT(*) n FROM ${t}`).n;
       return { usuarios: c('usuarios'), registros: c('registros'), casillas: c('casillas'), secciones: c('secciones'), tareas: c('tareas'), bitacora: c('bitacora'),
-        fotos_pend: this.uno('SELECT COUNT(DISTINCT uuid) n FROM fotos_pend').n, google: this.env.GOOGLE_URL,
+        fotos_pend: this.uno("SELECT COUNT(DISTINCT uuid) n FROM (SELECT uuid FROM fotos_pend UNION SELECT uuid FROM tareas WHERE frente IS NOT NULL OR reverso IS NOT NULL)").n,
+        google: this.env.GOOGLE_URL, uso: this.usoPublico(),
         errores: this.q('SELECT tipo, uuid, intentos, error FROM tareas WHERE intentos > 0 LIMIT 10'),
         muestra: this.q('SELECT folio, carpeta, foto_frente, foto_reverso FROM registros ORDER BY folio LIMIT 10') };
     }
@@ -996,10 +1101,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
         this.ctx.storage.transactionSync(() => {
           this.run("DELETE FROM tareas WHERE uuid = ? AND tipo IN ('guardar','actualizar')", x.uuid);
           this.run('DELETE FROM fotos_pend WHERE uuid = ?', x.uuid);
-          if (fotos.frente) this.fotoPend(x.uuid, 'frente', fotos.frente);
-          if (fotos.reverso) this.fotoPend(x.uuid, 'reverso', fotos.reverso);
           this.run("UPDATE registros SET carpeta = '', foto_frente = '', foto_reverso = '' WHERE uuid = ?", x.uuid);
-          this.encolar('guardar', x.uuid, {});
+          this.encolar('guardar', x.uuid, {}, (fotos.frente || fotos.reverso) ? { frente: fotos.frente || '', reverso: fotos.reverso || '' } : null);
         });
         hechos.push({ folio: x.folio, frente: !!fotos.frente, reverso: !!fotos.reverso });
       }

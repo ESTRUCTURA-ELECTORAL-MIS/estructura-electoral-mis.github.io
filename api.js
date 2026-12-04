@@ -54,10 +54,10 @@ export async function descargar(path, nombre) {
   const formato = q.formato === 'xlsx' ? 'xlsx' : 'csv';
   delete q.formato;
   const filas = [];
-  let desde = 0, total = 1;
+  let desde = 0, total = 1, tras = '';
   while (desde < total) {
-    const r = await llamar('exportar', { ...q, desde });
-    total = r.total; filas.push(...r.filas); desde += r.filas.length;
+    const r = await llamar('exportar', { ...q, desde, tras, total: tras ? total : '' });
+    total = r.total || total; filas.push(...r.filas); desde += r.filas.length; tras = r.sig || '';
     if (!r.filas.length) break;
   }
   const { blob, archivo } = await armarExportacion(formato, filas);
