@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS fallos (usuario TEXT PRIMARY KEY, n INTEGER, hasta IN
 CREATE TABLE IF NOT EXISTS tareas (id INTEGER PRIMARY KEY AUTOINCREMENT, tipo TEXT, uuid TEXT, datos TEXT, intentos INTEGER DEFAULT 0, proximo INTEGER DEFAULT 0, error TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS ix_tareas ON tareas(proximo, id);
 CREATE INDEX IF NOT EXISTS ix_tareas_uuid ON tareas(uuid, id);
+CREATE TABLE IF NOT EXISTS fotos_pend (uuid TEXT, lado TEXT, parte INTEGER, data BLOB, PRIMARY KEY (uuid, lado, parte));
 CREATE INDEX IF NOT EXISTS ix_cas_zona ON casillas(distrito, municipio, seccion, tipo);
 CREATE INDEX IF NOT EXISTS ix_cas_df ON casillas(distrito_federal, seccion, tipo);
 CREATE INDEX IF NOT EXISTS ix_cs_zona ON cas_seccion(proceso, distrito, municipio);
@@ -452,7 +453,10 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       capturado: /^\d{4}-\d{2}-\d{2}T/.test(d.capturado_at || '') ? d.capturado_at : creado,
       nombre: mayus(d.nombre, 80), paterno: mayus(d.paterno, 60), materno: mayus(d.materno, 60), curp, domicilio: mayus(d.domicilio, 300), telefono: soloTel(d.telefono) };
     const fotos = (d.frente || d.reverso) ? { frente: d.frente || '', reverso: d.reverso || '' } : null;
-    if (fotos) for (const b of [fotos.frente, fotos.reverso]) if (b && !b.startsWith('/9j/')) throw fallo(400, 'La foto no es una imagen válida');
+    if (fotos) for (const b of [fotos.frente, fotos.reverso]) {
+      if (b && !b.startsWith('/9j/')) throw fallo(400, 'La foto no es una imagen válida');
+      if (b && b.length > 8 * 1024 * 1024) throw fallo(400, 'La foto es demasiado grande. Tómela otra vez.');
+    }
     let folio;
     this.ctx.storage.transactionSync(() => {
       this.run(`INSERT INTO registros (uuid, clave, seccion, distrito, municipio, distrito_federal, rol, calidad, casilla_id, capturador_id, capturador, creado, creado_dia,
@@ -462,7 +466,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       folio = this.uno('SELECT folio FROM registros WHERE uuid = ?', uuid).folio;
       this.contar(r, +1, true);
       this.recontarCasilla(casilla_id);
-      this.encolar('guardar', uuid, fotos || {});
+      if (fotos) { this.fotoPend(uuid, 'frente', fotos.frente); this.fotoPend(uuid, 'reverso', fotos.reverso); }
+      this.encolar('guardar', uuid, {});
     });
     return { id: uuid, folio, status: 201 };
   }
@@ -507,7 +512,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   registros(u, q) {
     const f = this.filtroRegistros(u, q);
     const limit = Math.min(Number(q.limit) || 50, 200), page = Math.max(Number(q.page) || 1, 1);
-    const filas = this.q(`SELECT r.*, s.df_nombre, (SELECT 1 FROM tareas t WHERE t.uuid = r.uuid AND t.tipo = 'guardar' AND t.datos LIKE '%"frente":"/9j/%' LIMIT 1) fotos_pendientes
+    const filas = this.q(`SELECT r.*, s.df_nombre, (SELECT 1 FROM fotos_pend f WHERE f.uuid = r.uuid LIMIT 1) fotos_pendientes
       FROM registros r LEFT JOIN secciones s ON s.seccion = r.seccion WHERE ${f.w} ORDER BY r.folio DESC LIMIT ? OFFSET ?`, ...f.p, limit, (page - 1) * limit);
     return { total: this.totalRegistros(u, q), page, limit, registros: filas.map((r) => this.publicoRegistro(r)) };
   }
@@ -517,6 +522,19 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (u.rol === 'capturador' ? r.capturador_id !== u.id : !this.enAlcance(u, r)) throw fallo(404, 'No encontrado');
     return r;
   }
+  // Fotos que esperan subir a Google: en binario y en pedazos de 1 MB
+  fotoPend(uuid, lado, b64) {
+    if (!b64) return;
+    const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    for (let i = 0, k = 0; i < bin.length; i += 1048576, k++) this.run('INSERT OR REPLACE INTO fotos_pend (uuid, lado, parte, data) VALUES (?,?,?,?)', uuid, lado, k, bin.subarray(i, i + 1048576));
+  }
+  leerFotoPend(uuid, lado) {
+    const partes = this.q('SELECT data FROM fotos_pend WHERE uuid = ? AND lado = ? ORDER BY parte', uuid, lado);
+    if (!partes.length) return '';
+    let txt = '';
+    for (const p of partes) { const u8 = new Uint8Array(p.data); for (let i = 0; i < u8.length; i += 32768) txt += String.fromCharCode.apply(null, u8.subarray(i, i + 32768)); }
+    return btoa(txt);
+  }
   async foto(u, d) {
     const r = this.registroVisible(u, d.id);
     const lado = d.lado === 'reverso' ? 'reverso' : 'frente';
@@ -525,7 +543,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (id) return this.google('int_foto', { id });
     // Todavía no llega a Google: se muestra la que está esperando envío
     const t = this.uno("SELECT datos FROM tareas WHERE uuid = ? AND tipo = 'guardar' ORDER BY id LIMIT 1", r.uuid);
-    const b = t ? JSON.parse(t.datos)[lado] : '';
+    const b = this.leerFotoPend(r.uuid, lado) || (t ? JSON.parse(t.datos)[lado] : '');
     if (!b) throw fallo(404, 'Sin foto');
     return { tipo: 'image/jpeg', data: b };
   }
@@ -552,6 +570,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const r = this.registroVisible(u, d.id);
     this.ctx.storage.transactionSync(() => {
       this.run('DELETE FROM registros WHERE folio = ?', r.folio);
+      this.run('DELETE FROM fotos_pend WHERE uuid = ?', r.uuid);
       this.contar(r, -1, true);
       this.recontarCasilla(r.casilla_id);
       this.encolar('borrar', r.uuid, { r: this.filaGoogle(r) });
@@ -835,8 +854,9 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
         const r = this.uno('SELECT r.*, s.df_nombre FROM registros r LEFT JOIN secciones s ON s.seccion = r.seccion WHERE r.uuid = ?', t.uuid);
         if (r) {
           if (t.tipo === 'guardar') {
-            const res = await this.google('int_guardar', { r: this.filaGoogle(r), frente: d.frente || '', reverso: d.reverso || '' });
+            const res = await this.google('int_guardar', { r: this.filaGoogle(r), frente: this.leerFotoPend(t.uuid, 'frente') || d.frente || '', reverso: this.leerFotoPend(t.uuid, 'reverso') || d.reverso || '' });
             this.run('UPDATE registros SET carpeta = ?, foto_frente = ?, foto_reverso = ? WHERE uuid = ?', res.carpeta || '', res.foto_frente || '', res.foto_reverso || '', t.uuid);
+            this.run('DELETE FROM fotos_pend WHERE uuid = ?', t.uuid);
           } else await this.google('int_actualizar', { r: this.filaGoogle(r) });
         }
       }
