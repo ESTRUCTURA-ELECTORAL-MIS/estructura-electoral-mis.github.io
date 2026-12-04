@@ -148,7 +148,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   }
 
   acciones() {
-    const R = ['admin', 'estatal', 'distrito', 'federal'];
+    const R = ['admin', 'estatal', 'distrito', 'federal', 'municipal'];
     return {
       me: { libre: true, f: (u) => ({ user: this.publico(u) }) },
       compromiso: { libre: true, f: (u, d) => this.compromiso(u, d) },
@@ -267,19 +267,24 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (u.rol === 'admin' || u.rol === 'estatal' || this.esEstatal(u)) return { w: '1=1', p: [] };
     if (u.rol === 'federal') return { w: `${a}distrito_federal = ?`, p: [u.distrito_federal || -1] };
     if (u.rol === 'distrito') return { w: `${a}distrito = ?`, p: [u.distrito ?? -1] };
-    const w = [`${a}distrito = ?`]; const p = [u.distrito ?? -1];
+    if (u.rol === 'municipal') return { w: `${a}municipio = ?`, p: [u.municipio || '-'] };
+    // Capturador: su distrito (si tiene; sin distrito = todo su municipio), municipio y secciones
+    const w = [], p = [];
+    if (u.distrito != null) { w.push(`${a}distrito = ?`); p.push(u.distrito); }
     if (u.municipio) { w.push(`${a}municipio = ?`); p.push(u.municipio); }
     const s = seccionesDe(u);
     if (s.length) { w.push(`${a}seccion IN (${s.map(() => '?').join(',')})`); p.push(...s); }
+    if (!w.length) { w.push(`${a}distrito = ?`); p.push(-1); }
     return { w: w.join(' AND '), p };
   }
   alcanceRegistros(u, a = 'r.') { return u.rol === 'capturador' ? { w: `${a}capturador_id = ?`, p: [u.id] } : this.alcance(u, a); }
-  // Capturador de todo Michoacán: sin distrito asignado
-  esEstatal(u) { return u.rol === 'capturador' && (u.distrito == null || u.distrito === ''); }
+  // Capturador de todo Michoacán: sin distrito ni municipio asignado
+  esEstatal(u) { return u.rol === 'capturador' && (u.distrito == null || u.distrito === '') && !u.municipio; }
   enAlcance(u, x) {
     if (u.rol === 'admin' || u.rol === 'estatal' || this.esEstatal(u)) return true;
     if (u.rol === 'federal') return Number(x.distrito_federal) === Number(u.distrito_federal);
-    if (Number(x.distrito) !== Number(u.distrito)) return false;
+    if (u.rol === 'municipal') return !!u.municipio && String(x.municipio) === u.municipio;
+    if (u.distrito != null && Number(x.distrito) !== Number(u.distrito)) return false;
     if (u.rol === 'distrito') return true;
     if (u.municipio && String(x.municipio) !== u.municipio) return false;
     const s = seccionesDe(u);
@@ -645,8 +650,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const lista = [...g.values()].map((o) => ({ ...o, faltan: o.casillas - o.con_rc }));
     if (nivel === 'resumen') {
       const t = lista[0] || { ...vacio({}), faltan: 0 };
-      const fu = u.rol === 'distrito' ? ' AND distrito = ?' : '';
-      let capt = this.q(`SELECT id, distrito, municipio FROM usuarios WHERE rol = 'capturador' AND activo = 1${fu}`, ...(u.rol === 'distrito' ? [u.distrito] : []));
+      const fu = u.rol === 'distrito' ? ' AND distrito = ?' : u.rol === 'municipal' ? ' AND municipio = ?' : '';
+      let capt = this.q(`SELECT id, distrito, municipio FROM usuarios WHERE rol = 'capturador' AND activo = 1${fu}`, ...(u.rol === 'distrito' ? [u.distrito] : u.rol === 'municipal' ? [u.municipio] : []));
       if (u.rol === 'federal') capt = capt.filter((x) => this.capturadorEnFederal(x, u.distrito_federal));
       return { lista: { ...t, capturadores: capt.length, catalogo: this.resumenCatalogo(proceso), proceso } };
     }
@@ -661,6 +666,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     return this.q(`SELECT u.*, COALESCE(a.registros,0) registros, COALESCE(a.rc,0) rc, a.ultimo FROM usuarios u LEFT JOIN agg_capturador a ON a.capturador_id = u.id
       WHERE u.rol IN ('capturador','distrito','federal')`).map((x) => this.normUsuario(x)).filter((x) => {
       if (u.rol === 'federal') return x.rol === 'capturador' && this.capturadorEnFederal(x, ffed) && (!fdist || x.distrito === fdist);
+      if (u.rol === 'municipal') return x.rol === 'capturador' && x.municipio === u.municipio;
       if (ffed) return x.rol === 'federal' ? x.distrito_federal === ffed : (x.rol === 'capturador' && this.capturadorEnFederal(x, ffed));
       return !fdist || x.distrito === fdist;
     }).map((x) => ({ id: x.id, username: x.usuario, nombre: x.nombre, rol: x.rol, distrito: x.distrito, municipio: x.municipio, activo: x.activo ? 1 : 0,
@@ -685,8 +691,18 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   // ------------------------------------------------------------------ usuarios
   validarUsuario(u, d, ex) {
     const rol = d.rol || (ex && ex.rol);
-    if (!['admin', 'estatal', 'distrito', 'federal', 'capturador'].includes(rol)) return 'Rol inválido';
+    if (!['admin', 'estatal', 'distrito', 'federal', 'municipal', 'capturador'].includes(rol)) return 'Rol inválido';
     if (u.rol === 'estatal' && (rol !== 'capturador' || (ex && ex.rol !== 'capturador'))) return 'Solo puede crear y editar capturadores';
+    if (u.rol === 'municipal') {
+      if (rol !== 'capturador') return 'Solo puede crear capturadores';
+      if (ex && (ex.rol !== 'capturador' || ex.municipio !== u.municipio)) return 'No tiene permiso sobre este usuario';
+      // Siempre en su municipio: un distrito de ese municipio, o vacío = todo el municipio
+      const dm = d.distrito === undefined && ex ? ex.distrito : d.distrito;
+      const nd = dm === '' || dm == null || /^MUNICIPIO|^TODO/.test(norm(dm)) ? null : parseInt(dm, 10);
+      if (nd != null && !(nd > 0)) return `Solo puede asignar distritos de ${u.municipio} o todo el municipio`;
+      if (nd != null && !this.uno('SELECT 1 x FROM secciones WHERE distrito = ? AND municipio = ? LIMIT 1', nd, u.municipio)) return `El distrito local ${dm} no tiene secciones de ${u.municipio}`;
+      return { rol, distrito: nd, distrito_federal: null, municipio: u.municipio };
+    }
     if (u.rol === 'distrito' || u.rol === 'federal') {
       if (rol !== 'capturador') return 'Solo puede crear capturadores';
       if (ex && (ex.rol !== 'capturador' || (u.rol === 'distrito' ? ex.distrito !== u.distrito : !this.capturadorEnFederal(ex, u.distrito_federal)))) return 'No tiene permiso sobre este usuario';
@@ -697,8 +713,21 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       return { rol, distrito: null, distrito_federal: df };
     }
     if (rol === 'estatal') return { rol, distrito: null, distrito_federal: null };
+    if (rol === 'municipal') {
+      const mun = norm(d.municipio !== undefined ? d.municipio : (ex ? ex.municipio : ''));
+      if (!mun || !this.uno('SELECT 1 x FROM secciones WHERE municipio = ? LIMIT 1', mun)) return 'Seleccione el municipio';
+      return { rol, distrito: null, distrito_federal: null, municipio: mun };
+    }
+    // Capturador de todo un municipio (sin distrito): lo crea el administrador o el coordinador estatal
+    const munIn = norm(d.municipio !== undefined ? d.municipio : (ex ? ex.municipio : ''));
+    const dIn0 = d.distrito === undefined && ex ? (ex.distrito == null && ex.rol === 'capturador' ? (ex.municipio ? 'municipio' : 'estado') : ex.distrito) : d.distrito;
+    if (rol === 'capturador' && /^(MUNICIPIO|TODO EL MUNICIPIO)$/.test(norm(dIn0))) {
+      if (!['admin', 'estatal'].includes(u.rol)) return 'No tiene permiso para asignar un municipio completo';
+      if (!munIn || !this.uno('SELECT 1 x FROM secciones WHERE municipio = ? LIMIT 1', munIn)) return 'Seleccione el municipio';
+      return { rol, distrito: null, distrito_federal: null, municipio: munIn };
+    }
     // "estado" = capturador de todo Michoacán (solo lo pueden dar el administrador y el coordinador estatal)
-    const dIn = d.distrito === undefined && ex ? (ex.distrito == null && ex.rol === 'capturador' ? 'estado' : ex.distrito) : d.distrito;
+    const dIn = dIn0;
     const todoEstado = rol === 'capturador' && /^(ESTADO|TODO EL ESTADO|TODOS|MICHOACAN)$/.test(norm(dIn));
     if (todoEstado) {
       if (!['admin', 'estatal'].includes(u.rol)) return 'Solo el administrador o el coordinador estatal pueden dar todo el estado';
@@ -711,7 +740,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       if (!mun) return 'Seleccione el municipio';
       if (!this.capturadorEnFederal({ distrito, municipio: mun }, u.distrito_federal)) return 'Ese distrito local y municipio no están en su distrito federal';
     }
-    return { rol, distrito: rol === 'admin' ? null : distrito, distrito_federal: null };
+    return { rol, distrito: rol === 'admin' ? null : distrito, distrito_federal: null, ...(rol === 'admin' ? { municipio: '' } : {}) };
   }
   async crearUsuario(u, d) {
     const v = this.validarUsuario(u, d);
@@ -722,7 +751,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const pass = d.password && String(d.password).length >= 8 ? String(d.password) : passAleatoria();
     const sal = crypto.randomUUID();
     this.run(`INSERT INTO usuarios (usuario, hash, sal, nombre, telefono, rol, distrito, municipio, secciones, distrito_federal, creado) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-      usuario, await hashPass(pass, sal), sal, limpio(d.nombre, 100), soloTel(d.telefono), v.rol, v.distrito, v.rol === 'capturador' && !v.estado && d.municipio ? norm(d.municipio) : '',
+      usuario, await hashPass(pass, sal), sal, limpio(d.nombre, 100), soloTel(d.telefono), v.rol, v.distrito, v.municipio !== undefined ? v.municipio : v.rol === 'capturador' && !v.estado && d.municipio ? norm(d.municipio) : '',
       v.rol === 'capturador' && !v.estado ? listaSecciones(d.secciones) : '', v.distrito_federal, ahora());
     return { username: usuario, password: pass };
   }
@@ -732,9 +761,10 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   }
   federalesDeUsuariosSQL() {
     const sec = this.q('SELECT seccion, distrito, municipio, distrito_federal FROM secciones WHERE distrito_federal > 0');
-    const porDist = new Map(), porMun = new Map(), porSec = new Map();
+    const porDist = new Map(), porMun = new Map(), porSec = new Map(), porMunSolo = new Map();
     for (const s of sec) {
       if (!porDist.has(s.distrito)) porDist.set(s.distrito, new Set()); porDist.get(s.distrito).add(s.distrito_federal);
+      if (!porMunSolo.has(s.municipio)) porMunSolo.set(s.municipio, new Set()); porMunSolo.get(s.municipio).add(s.distrito_federal);
       const km = s.distrito + '|' + s.municipio; if (!porMun.has(km)) porMun.set(km, new Set()); porMun.get(km).add(s.distrito_federal);
       porSec.set(s.seccion, s.distrito_federal);
     }
@@ -743,6 +773,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       if (x.rol === 'admin') return [];
       if (x.rol === 'federal') return x.distrito_federal ? [x.distrito_federal] : [];
       if (x.rol === 'distrito') return lista(porDist.get(x.distrito));
+      if (x.rol === 'municipal' || (x.distrito == null && x.municipio)) return lista(porMunSolo.get(x.municipio));
       const s = seccionesDe(x);
       if (s.length) return lista(new Set(s.map((n) => porSec.get(n)).filter(Boolean)));
       return lista(x.municipio ? porMun.get(x.distrito + '|' + x.municipio) : porDist.get(x.distrito));
@@ -753,6 +784,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     return { lista: this.q('SELECT * FROM usuarios ORDER BY rol, distrito, nombre').map((x) => this.normUsuario(x)).filter((x) => {
       if (u.rol === 'admin') return true;
       if (u.rol === 'estatal') return x.rol === 'capturador';
+      if (u.rol === 'municipal') return x.rol === 'capturador' && x.municipio === u.municipio;
       if (u.rol === 'federal') return x.rol === 'capturador' && this.capturadorEnFederal(x, u.distrito_federal);
       return x.rol === 'capturador' && x.distrito === u.distrito;
     }).map((x) => ({ id: x.id, username: x.usuario, nombre: x.nombre, telefono: x.telefono, rol: x.rol, distrito: x.distrito, municipio: x.municipio,
@@ -799,7 +831,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const v = this.validarUsuario(u, d, ex);
     if (typeof v === 'string') throw fallo(400, v);
     const activo = d.activo === undefined ? (ex.activo ? 1 : 0) : (d.activo ? 1 : 0);
-    const municipio = v.rol === 'capturador' && !v.estado ? (d.municipio !== undefined ? (d.municipio ? norm(d.municipio) : '') : ex.municipio) : '';
+    const municipio = v.municipio !== undefined ? v.municipio : v.rol === 'capturador' && !v.estado ? (d.municipio !== undefined ? (d.municipio ? norm(d.municipio) : '') : ex.municipio) : '';
     const secciones = v.rol === 'capturador' && !v.estado ? (d.secciones !== undefined ? listaSecciones(d.secciones) : ex.secciones) : '';
     this.run(`UPDATE usuarios SET nombre = ?, telefono = ?, rol = ?, distrito = ?, distrito_federal = ?, municipio = ?, secciones = ?, activo = ?, tv = tv + ? WHERE id = ?`,
       d.nombre !== undefined ? limpio(d.nombre, 100) : ex.nombre, d.telefono !== undefined ? soloTel(d.telefono) : ex.telefono, v.rol, v.distrito, v.distrito_federal,
@@ -812,6 +844,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (!ex) throw fallo(404, 'No encontrado');
     if (ex.id === u.id) throw fallo(400, 'No puede borrarse a sí mismo');
     if (u.rol === 'estatal' && ex.rol !== 'capturador') throw fallo(403, 'No tiene permiso');
+    if (u.rol === 'municipal' && (ex.rol !== 'capturador' || ex.municipio !== u.municipio)) throw fallo(403, 'No tiene permiso');
     if (u.rol === 'distrito' && (ex.rol !== 'capturador' || ex.distrito !== u.distrito)) throw fallo(403, 'No tiene permiso');
     if (u.rol === 'federal' && (ex.rol !== 'capturador' || !this.capturadorEnFederal(ex, u.distrito_federal))) throw fallo(403, 'No tiene permiso');
     if (ex.rol === 'admin' && !this.uno("SELECT 1 x FROM usuarios WHERE rol = 'admin' AND activo = 1 AND id <> ?", ex.id)) throw fallo(400, 'No se puede borrar al único administrador');
@@ -823,6 +856,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const ex = this.usuario(d.id);
     if (!ex) throw fallo(404, 'No encontrado');
     if (u.rol === 'estatal' && ex.rol !== 'capturador') throw fallo(403, 'No tiene permiso');
+    if (u.rol === 'municipal' && (ex.rol !== 'capturador' || ex.municipio !== u.municipio)) throw fallo(403, 'No tiene permiso');
     if (u.rol === 'distrito' && (ex.rol !== 'capturador' || ex.distrito !== u.distrito)) throw fallo(403, 'No tiene permiso');
     if (u.rol === 'federal' && (ex.rol !== 'capturador' || !this.capturadorEnFederal(ex, u.distrito_federal))) throw fallo(403, 'No tiene permiso');
     const pass = passAleatoria(), sal = crypto.randomUUID();

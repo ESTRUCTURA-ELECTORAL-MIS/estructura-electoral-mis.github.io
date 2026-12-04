@@ -16,10 +16,11 @@ async function opciones() {
 const esAdmin = (ctx) => ctx.user.rol === 'admin';
 const veEstado = (ctx) => ['admin', 'estatal'].includes(ctx.user.rol); // ve todo Michoacán (administrador o coordinador estatal)
 const eligeDistrito = (ctx) => ['admin', 'estatal', 'federal'].includes(ctx.user.rol); // puede filtrar por distrito local
-const ROL_TXT_U = { admin: 'Admin', estatal: 'Coordinador estatal', distrito: 'Resp. distrito local', federal: 'Resp. distrito federal', capturador: 'Capturador' };
-const todoEstado = (u) => u.rol === 'capturador' && (u.distrito == null || u.distrito === '');
+const ROL_TXT_U = { admin: 'Admin', estatal: 'Coordinador estatal', distrito: 'Resp. distrito local', federal: 'Resp. distrito federal', municipal: 'Resp. municipio', capturador: 'Capturador' };
+const todoEstado = (u) => u.rol === 'capturador' && (u.distrito == null || u.distrito === '') && !u.municipio;
 const zonaUsuario = (u) => (u.rol === 'admin' || u.rol === 'estatal' || todoEstado(u)) ? 'Todo el estado'
-  : u.rol === 'federal' ? `Distrito federal ${u.distrito_federal}` : `D${u.distrito}${u.municipio ? ' · ' + u.municipio : ''}${u.secciones ? ' · Secc. ' + u.secciones : ''}`;
+  : u.rol === 'federal' ? `Distrito federal ${u.distrito_federal}`
+  : (u.rol === 'municipal' || u.distrito == null) ? `Todo el municipio · ${u.municipio}${u.secciones ? ' · Secc. ' + u.secciones : ''}` : `D${u.distrito}${u.municipio ? ' · ' + u.municipio : ''}${u.secciones ? ' · Secc. ' + u.secciones : ''}`;
 
 function selectDistrito(op, valor, id = 'f-dist', todos = 'Todos los distritos locales') {
   return html`<select id="${id}"><option value="">${todos}</option>${op.distritos.map((d) => html`<option value="${d.distrito}" ${String(valor) === String(d.distrito) ? 'selected' : ''}>Distrito local ${d.distrito} · ${d.nombre}</option>`)}</select>`;
@@ -46,7 +47,7 @@ export async function vistaPanel(el, ctx) {
   }
 
   const tabs = [['distritos', 'Distritos locales'], ['federales', 'Distritos federales'], ['municipios', 'Municipios'], ['secciones', 'Secciones'], ['capturadores', 'Capturadores']]
-    .filter(([k]) => veEstado(ctx) || (ctx.user.rol === 'federal' ? k !== 'federales' : k !== 'distritos'));
+    .filter(([k]) => veEstado(ctx) || (ctx.user.rol === 'municipal' ? ['secciones', 'capturadores'].includes(k) : ctx.user.rol === 'federal' ? k !== 'federales' : k !== 'distritos'));
   if (!tabs.some(([k]) => k === st.tab)) st.tab = tabs[0][0];
 
   render(el, html`
@@ -172,7 +173,7 @@ function tablaCapturadores(t, rows) {
     <thead><tr><th>Nombre</th><th>Usuario</th><th>Zona</th><th class="num">Hoy</th><th class="num">Registros</th><th class="num">RC</th><th>Último</th></tr></thead>
     <tbody>${rows.map((r) => html`<tr>
       <td>${r.nombre || '—'} ${r.activo ? '' : html`<span class="etq mal">Inactivo</span>`} ${r.rol === 'distrito' || r.rol === 'federal' ? html`<span class="etq">Resp.</span>` : ''}</td>
-      <td class="muted">${r.username}</td><td class="small">${r.rol === 'federal' ? 'Federal ' + r.distrito_federal : r.distrito == null ? 'Todo el estado' : 'D' + r.distrito}${r.municipio ? ' · ' + r.municipio : ''}</td>
+      <td class="muted">${r.username}</td><td class="small">${r.rol === 'federal' ? 'Federal ' + r.distrito_federal : r.distrito == null ? (r.municipio ? 'Todo el municipio' : 'Todo el estado') : 'D' + r.distrito}${r.municipio ? ' · ' + r.municipio : ''}</td>
       <td class="num">${num(r.hoy)}</td><td class="num"><b>${num(r.registros)}</b></td><td class="num">${num(r.rc)}</td>
       <td class="small muted">${r.ultimo ? fecha(r.ultimo) : 'nunca'}</td></tr>`)}</tbody>
   </table></div>
@@ -353,6 +354,7 @@ function mostrarCredenciales(lista) {
 function selectZona(op, valor) {
   return html`<select id="u-dist"><option value="">Seleccione…</option>
     <option value="estado" ${valor === 'estado' ? 'selected' : ''}>★ Todo el estado de Michoacán</option>
+    <option value="municipio" ${valor === 'municipio' ? 'selected' : ''}>★ Todo un municipio (todos sus distritos)</option>
     ${op.distritos.map((x) => html`<option value="${x.distrito}" ${String(valor) === String(x.distrito) ? 'selected' : ''}>Distrito local ${x.distrito} · ${x.nombre}</option>`)}</select>`;
 }
 
@@ -367,6 +369,7 @@ function formUsuario(op, ctx, u, recargar) {
       <option value="capturador" ${u.rol === 'capturador' ? 'selected' : ''}>Capturador</option>
       <option value="distrito" ${u.rol === 'distrito' ? 'selected' : ''}>Responsable de distrito local</option>
       <option value="federal" ${u.rol === 'federal' ? 'selected' : ''}>Responsable de distrito federal</option>
+      <option value="municipal" ${u.rol === 'municipal' ? 'selected' : ''}>Responsable de municipio</option>
       <option value="estatal" ${u.rol === 'estatal' ? 'selected' : ''}>Coordinador estatal (crea capturadores y ve todo el estado; no es administrador)</option>
       <option value="admin" ${u.rol === 'admin' ? 'selected' : ''}>Administrador</option></select></label>` : ''}
     <div id="zona"></div>
@@ -376,31 +379,55 @@ function formUsuario(op, ctx, u, recargar) {
     ${nuevo || u.id === ctx.user.id ? '' : html`<p></p><button class="btn bloque peligro" id="borrar-u">🗑 Borrar usuario</button>`}`));
   const pintarZona = () => {
     const rol = $('#u-rol', d) ? $('#u-rol', d).value : 'capturador';
-    const dist = $('#u-dist', d) ? $('#u-dist', d).value : (!nuevo && todoEstado(u) ? 'estado' : u.distrito);
+    const dist = $('#u-dist', d) ? $('#u-dist', d).value
+      : (!nuevo && u.rol === 'capturador' && (u.distrito == null || u.distrito === '') ? (u.municipio ? 'municipio' : 'estado') : u.distrito);
     const mun = $('#u-mun', d) ? $('#u-mun', d).value : u.municipio;
     const sec = $('#u-sec', d) ? $('#u-sec', d).value : u.secciones;
+    const campoSecciones = html`<label class="campo"><span>Secciones (opcional)</span><input type="text" id="u-sec" value="${sec || ''}" placeholder="ej. 1001, 1002, 1003">
+      <div class="ayuda">Déjelo vacío para permitir todas las secciones de su zona.</div></label>`;
+    const alCambiarDist = () => { const ud = $('#u-dist', d); if (ud) ud.onchange = () => { u.municipio = ''; const m = $('#u-mun', d); if (m) m.value = ''; pintarZona(); }; };
     if (rol === 'federal') {
       const dfv = $('#u-df', d) ? $('#u-df', d).value : u.distrito_federal;
       return render($('#zona', d), html`<label class="campo"><span>Distrito federal</span><select id="u-df"><option value="">Seleccione…</option>${(op.federales || []).map((x) => html`<option value="${x.distrito_federal}" ${String(dfv) === String(x.distrito_federal) ? 'selected' : ''}>Distrito federal ${x.distrito_federal} · ${x.nombre}</option>`)}</select></label>`);
     }
     if (rol === 'estatal') return render($('#zona', d), html`<div class="aviso">El coordinador estatal ve el panel y los registros de todo Michoacán y puede crear capturadores en cualquier distrito. No puede cargar casillas, borrar registros ni crear administradores.</div>`);
-    // Capturador de todo el estado: solo lo da el administrador o el coordinador estatal
-    const conEstado = rol === 'capturador' && veEstado(ctx);
-    if (conEstado && dist === 'estado') {
-      render($('#zona', d), html`<label class="campo"><span>Zona donde captura</span>${selectZona(op, dist)}</label>
-        <div class="aviso">Podrá registrar ciudadanos en <b>cualquier sección de Michoacán</b>. Solo verá sus propios registros.</div>`);
-      $('#u-dist', d).onchange = () => { u.municipio = ''; pintarZona(); };
+    if (rol === 'municipal') {
+      return render($('#zona', d), html`<label class="campo"><span>Municipio</span>${selectMunicipio(op, '', mun, 'u-mun', 'Seleccione…')}</label>
+        <div class="aviso">El responsable de municipio ve el panel y los registros de <b>todo su municipio</b> (aunque abarque varios distritos) y crea capturadores ahí. No puede cargar casillas, borrar registros ni crear otros responsables.</div>`);
+    }
+    if (rol === 'admin') return render($('#zona', d), '');
+    // --- Capturador ---
+    // Lo crea un responsable de municipio: siempre en su municipio
+    if (ctx.user.rol === 'municipal') {
+      const dists = op.distritos;
+      render($('#zona', d), html`<label class="campo"><span>Municipio</span><input type="text" value="${ctx.user.municipio}" disabled></label>
+        ${dists.length > 1 ? html`<label class="campo"><span>Distrito local</span><select id="u-dist"><option value="">Todo el municipio</option>${dists.map((x) => html`<option value="${x.distrito}" ${String(dist) === String(x.distrito) ? 'selected' : ''}>Distrito local ${x.distrito} · ${x.nombre}</option>`)}</select></label>` : ''}
+        ${campoSecciones}`);
       return;
     }
-    render($('#zona', d), rol === 'admin' ? '' : html`
-      ${conEstado ? html`<label class="campo"><span>Zona donde captura</span>${selectZona(op, dist)}</label>`
-        : eligeDistrito(ctx) ? html`<label class="campo"><span>Distrito local</span>${selectDistrito(op, dist, 'u-dist', 'Seleccione…')}</label>` : ''}
-      ${rol === 'capturador' ? html`
-        <label class="campo"><span>Municipio</span>${selectMunicipio(op, dist, mun, 'u-mun', ctx.user.rol === 'federal' ? 'Seleccione…' : 'Todos los del distrito')}</label>
-        <label class="campo"><span>Secciones (opcional)</span><input type="text" id="u-sec" value="${sec || ''}" placeholder="ej. 1001, 1002, 1003">
-          <div class="ayuda">Déjelo vacío para permitir todas las secciones del municipio/distrito.</div></label>` : ''}`);
-    const ud = $('#u-dist', d);
-    if (ud) ud.onchange = () => { u.municipio = ''; const m = $('#u-mun', d); if (m) m.value = ''; pintarZona(); };
+    // Lo crea el administrador o el coordinador estatal: todo el estado, un municipio completo o un distrito
+    if (veEstado(ctx)) {
+      if (dist === 'estado') {
+        render($('#zona', d), html`<label class="campo"><span>Zona donde captura</span>${selectZona(op, dist)}</label>
+          <div class="aviso">Podrá registrar ciudadanos en <b>cualquier sección de Michoacán</b>. Solo verá sus propios registros.</div>`);
+      } else if (dist === 'municipio') {
+        render($('#zona', d), html`<label class="campo"><span>Zona donde captura</span>${selectZona(op, dist)}</label>
+          <label class="campo"><span>Municipio</span>${selectMunicipio(op, '', mun, 'u-mun', 'Seleccione…')}</label>
+          <div class="ayuda" style="margin:-6px 0 12px">Podrá registrar en todas las secciones del municipio, aunque estén en distintos distritos.</div>
+          ${campoSecciones}`);
+      } else {
+        render($('#zona', d), html`<label class="campo"><span>Zona donde captura</span>${selectZona(op, dist)}</label>
+          <label class="campo"><span>Municipio</span>${selectMunicipio(op, dist, mun, 'u-mun', 'Todos los del distrito')}</label>
+          ${campoSecciones}`);
+      }
+      return alCambiarDist();
+    }
+    // Responsable de distrito local o federal (como antes)
+    render($('#zona', d), html`
+      ${eligeDistrito(ctx) ? html`<label class="campo"><span>Distrito local</span>${selectDistrito(op, dist, 'u-dist', 'Seleccione…')}</label>` : ''}
+      <label class="campo"><span>Municipio</span>${selectMunicipio(op, dist, mun, 'u-mun', ctx.user.rol === 'federal' ? 'Seleccione…' : 'Todos los del distrito')}</label>
+      ${campoSecciones}`);
+    alCambiarDist();
   };
   pintarZona();
   const ur = $('#u-rol', d); if (ur) ur.onchange = pintarZona;
@@ -446,6 +473,8 @@ function importarUsuarios(ctx, recargar) {
     ? 'usuario,nombre,rol,distrito,municipio,secciones,telefono,distrito_federal\njuan.perez,Juan Pérez,capturador,10,MORELIA,"1001,1002",4431234567,\nluis.mora,Luis Mora,capturador,estado,,,4431234568,\nana.lopez,Ana López,distrito,10,,,,\nrosa.diaz,Rosa Díaz,federal,,,,,8'
     : ctx.user.rol === 'estatal'
     ? 'usuario,nombre,distrito,municipio,secciones,telefono\njuan.perez,Juan Pérez,10,MORELIA,"1001,1002",4431234567\nluis.mora,Luis Mora,estado,,,4431234568'
+    : ctx.user.rol === 'municipal'
+    ? 'usuario,nombre,distrito,secciones,telefono\njuan.perez,Juan Pérez,,"1001,1002",4431234567\nluis.mora,Luis Mora,10,,4431234568'
     : ctx.user.rol === 'federal'
     ? 'usuario,nombre,distrito,municipio,secciones,telefono\njuan.perez,Juan Pérez,10,MORELIA,"1001,1002",4431234567'
     : 'usuario,nombre,municipio,secciones,telefono\njuan.perez,Juan Pérez,MORELIA,"1001,1002",4431234567';
