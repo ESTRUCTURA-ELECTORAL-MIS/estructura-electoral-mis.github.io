@@ -168,9 +168,13 @@ function pantallaPassword(obligatorio) {
 // Descarga casillas de la zona del usuario (para trabajar sin internet)
 async function bootstrap() {
   try {
-    const r = await api('/bootstrap');
-    ctx.user = r.user; ctx.casillas = r.casillas;
-    await kvSet('user', r.user); await kvSet('casillas', r.casillas);
+    // Si el celular ya tiene las casillas al día, el servidor no las vuelve a mandar
+    const guardadas = (await kvGet('casillas')) || [];
+    const ver = guardadas.length ? (await kvGet('casillas_ver')) || '' : '';
+    const r = await api('/bootstrap' + (ver ? '?ver=' + encodeURIComponent(ver) : ''));
+    ctx.user = r.user; await kvSet('user', r.user);
+    if (r.sin_cambios) ctx.casillas = guardadas;
+    else { ctx.casillas = r.casillas; await kvSet('casillas', r.casillas); await kvSet('casillas_ver', r.ver || ''); }
     return true;
   } catch (e) {
     if (e.code === 'COMPROMISO' || e.code === 'PASSWORD') { ctx.user.acepto_compromiso = e.code !== 'COMPROMISO'; ctx.user.debe_cambiar_pass = e.code === 'PASSWORD'; return true; }

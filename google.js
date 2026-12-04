@@ -20,7 +20,7 @@ export async function traducir(method, path, body, form) {
   if (p === '/me') return { accion: 'me' };
   if (p === '/compromiso') return { accion: 'compromiso', datos: body };
   if (p === '/password') return { accion: 'password', datos: body };
-  if (p === '/bootstrap') return { accion: 'bootstrap' };
+  if (p === '/bootstrap') return { accion: 'bootstrap', datos: q };
   if (p === '/mis-numeros') return { accion: 'misNumeros' };
   if (p === '/registros/existe') return { accion: 'existe', datos: q };
   if (p === '/registros' && M === 'POST') {

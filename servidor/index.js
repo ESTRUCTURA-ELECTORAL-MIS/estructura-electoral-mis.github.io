@@ -63,12 +63,14 @@ export class Base extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.memo = {};
     ctx.blockConcurrencyWhile(async () => this.crearTablas());
   }
 
-  q(s, ...p) { return this.sql.exec(s, ...p).toArray(); }
+  q(s, ...p) { const c = this.sql.exec(s, ...p); const r = c.toArray(); this.medir(c); return r; }
   uno(s, ...p) { return this.q(s, ...p)[0] || null; }
-  run(s, ...p) { this.sql.exec(s, ...p); }
+  run(s, ...p) { const c = this.sql.exec(s, ...p); c.toArray(); this.medir(c); }
+  medir(c) { if (this.env.MEDIR) { this.lect = (this.lect || 0) + c.rowsRead; this.escr = (this.escr || 0) + c.rowsWritten; } }
 
   crearTablas() {
     this.sql.exec(`
@@ -102,6 +104,12 @@ CREATE TABLE IF NOT EXISTS bitacora (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha
 CREATE TABLE IF NOT EXISTS fallos (usuario TEXT PRIMARY KEY, n INTEGER, hasta INTEGER);
 CREATE TABLE IF NOT EXISTS tareas (id INTEGER PRIMARY KEY AUTOINCREMENT, tipo TEXT, uuid TEXT, datos TEXT, intentos INTEGER DEFAULT 0, proximo INTEGER DEFAULT 0, error TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS ix_tareas ON tareas(proximo, id);
+CREATE INDEX IF NOT EXISTS ix_tareas_uuid ON tareas(uuid, id);
+CREATE INDEX IF NOT EXISTS ix_cas_zona ON casillas(distrito, municipio, seccion, tipo);
+CREATE INDEX IF NOT EXISTS ix_cas_df ON casillas(distrito_federal, seccion, tipo);
+CREATE INDEX IF NOT EXISTS ix_cs_zona ON cas_seccion(proceso, distrito, municipio);
+CREATE INDEX IF NOT EXISTS ix_agg_zona ON agg_seccion(distrito, municipio);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 `);
   }
 
@@ -110,7 +118,9 @@ CREATE INDEX IF NOT EXISTS ix_tareas ON tareas(proximo, id);
     let res;
     try {
       const body = await req.json();
+      this.lect = 0; this.escr = 0;
       res = await this.manejar(body || {});
+      if (this.env.MEDIR && res) { res._lect = this.lect; res._escr = this.escr; }
       if (res && res.ok === undefined) res.ok = true;
     } catch (e) {
       if (!e.status) console.error(e && e.stack);
@@ -141,7 +151,7 @@ CREATE INDEX IF NOT EXISTS ix_tareas ON tareas(proximo, id);
       me: { libre: true, f: (u) => ({ user: this.publico(u) }) },
       compromiso: { libre: true, f: (u, d) => this.compromiso(u, d) },
       password: { libre: true, f: (u, d) => this.password(u, d) },
-      bootstrap: { f: (u) => this.bootstrap(u) },
+      bootstrap: { f: (u, d) => this.bootstrap(u, d) },
       opciones: { roles: R, f: (u) => this.opciones(u) },
       catalogoImportar: { roles: ['admin'], f: (u, d) => this.catalogoImportar(u, d) },
       existe: { f: (u, d) => { const c = mayus(d.clave, 18); return { existe: RE_CLAVE.test(c) && !!this.uno('SELECT 1 x FROM registros WHERE clave = ?', c) }; } },
@@ -261,24 +271,50 @@ CREATE INDEX IF NOT EXISTS ix_tareas ON tareas(proximo, id);
     return !s.length || s.includes(Number(x.seccion));
   }
   capturadorEnFederal(x, df) {
-    return !!this.uno("SELECT 1 x FROM secciones WHERE distrito_federal = ? AND distrito = ? AND (? = '' OR municipio = ?) LIMIT 1", Number(df), Number(x.distrito), x.municipio || '', x.municipio || '');
+    if (!this.memo.zonasFed) {
+      const z = new Set();
+      for (const s of this.q('SELECT DISTINCT distrito_federal df, distrito, municipio FROM secciones WHERE distrito_federal > 0')) { z.add(`${s.df}|${s.distrito}|`); z.add(`${s.df}|${s.distrito}|${s.municipio}`); }
+      this.memo.zonasFed = z;
+    }
+    return this.memo.zonasFed.has(`${Number(df)}|${Number(x.distrito)}|${x.municipio || ''}`);
+  }
+  versionCatalogo() {
+    if (!this.memo.version) this.memo.version = (this.uno("SELECT v FROM meta WHERE k = 'catalogo'") || { v: '0' }).v;
+    return this.memo.version;
+  }
+  catalogoCambio() {
+    this.memo = {};
+    this.run("INSERT OR REPLACE INTO meta (k, v) VALUES ('catalogo', ?)", String(Date.now()));
   }
 
   // ------------------------------------------------------------------ catálogo
   resumenCatalogo(proceso) {
+    const k = 'res' + (proceso || '');
+    if (!this.memo[k]) this.memo[k] = this.resumenCatalogoSQL(proceso);
+    return structuredClone(this.memo[k]);
+  }
+  resumenCatalogoSQL(proceso) {
     const w = proceso ? 'WHERE proceso = ?' : ''; const p = proceso ? [String(proceso)] : [];
     const r = this.uno(`SELECT COALESCE(SUM(casillas),0) casillas, COUNT(DISTINCT seccion) secciones, COUNT(DISTINCT municipio) municipios, COUNT(DISTINCT distrito) distritos FROM cas_seccion ${w}`, ...p);
     r.procesos = this.q(`SELECT proceso, SUM(casillas) casillas FROM cas_seccion ${w} GROUP BY proceso ORDER BY proceso`, ...p)
       .map((x) => ({ proceso: x.proceso, nombre: PROCESOS[x.proceso] || 'Proceso ' + x.proceso, casillas: x.casillas }));
     return r;
   }
-  bootstrap(u) {
+  bootstrap(u, d = {}) {
+    // El celular guarda las casillas; solo se vuelven a mandar si cambió el catálogo o la zona del usuario
+    const ver = [this.versionCatalogo(), u.rol, u.distrito, u.municipio, u.secciones, u.distrito_federal].join('|');
+    if (d.ver && d.ver === ver) return { user: this.publico(u), sin_cambios: true, ver, catalogo: this.resumenCatalogo() };
     const f = this.alcance(u);
     const casillas = this.q(`SELECT id, distrito, distrito_nombre, municipio, seccion, tipo, domicilio, ubicacion, referencia, proceso, distrito_federal,
       df_nombre distrito_federal_nombre FROM casillas WHERE ${f.w} ORDER BY seccion, tipo`, ...f.p);
-    return { user: this.publico(u), casillas, catalogo: this.resumenCatalogo() };
+    return { user: this.publico(u), casillas, ver, catalogo: this.resumenCatalogo() };
   }
   opciones(u) {
+    const k = 'op|' + [u.rol, u.distrito, u.municipio, u.secciones, u.distrito_federal].join('|');
+    if (!this.memo[k]) this.memo[k] = this.opcionesSQL(u);
+    return structuredClone(this.memo[k]);
+  }
+  opcionesSQL(u) {
     const f = this.alcance(u);
     return {
       distritos: this.q(`SELECT distrito, MAX(distrito_nombre) nombre, SUM(casillas) casillas FROM cas_seccion WHERE ${f.w} GROUP BY distrito ORDER BY distrito`, ...f.p),
@@ -295,6 +331,7 @@ CREATE INDEX IF NOT EXISTS ix_tareas ON tareas(proximo, id);
     return { ...this.resumenCatalogo(), insertadas: nuevas.length };
   }
   insertarCasillas(filas, proceso) {
+    this.memo = {};
     this.ctx.storage.transactionSync(() => {
       for (const c of filas) {
         const tipo = norm(c.tipo).replace(/\s+/g, '');
@@ -307,6 +344,7 @@ CREATE INDEX IF NOT EXISTS ix_tareas ON tareas(proximo, id);
   }
   // Completa distrito federal, reconstruye tablas por sección y los conteos de casillas con RC
   reconstruir() {
+    this.catalogoCambio();
     this.ctx.storage.transactionSync(() => {
       this.run(`UPDATE casillas SET distrito_federal = (SELECT c2.distrito_federal FROM casillas c2 WHERE c2.seccion = casillas.seccion AND c2.distrito_federal > 0 LIMIT 1)
         WHERE distrito_federal = 0 AND EXISTS (SELECT 1 FROM casillas c2 WHERE c2.seccion = casillas.seccion AND c2.distrito_federal > 0)`);
@@ -528,6 +566,16 @@ CREATE INDEX IF NOT EXISTS ix_tareas ON tareas(proximo, id);
 
   // ------------------------------------------------------------------ panel
   panel(u, q) {
+    // El tablero se guarda 60 segundos: muchos jefes viéndolo a la vez no cargan la base
+    const k = 'panel|' + [u.rol, u.distrito, u.municipio, u.secciones, u.distrito_federal].join('|') + '|' + JSON.stringify(q);
+    const m = this.memo[k];
+    if (m && m.hasta > Date.now()) return structuredClone(m.r);
+    for (const x of Object.keys(this.memo)) if (x.startsWith('panel|') && this.memo[x].hasta <= Date.now()) delete this.memo[x];
+    const r = this.panelSQL(u, q);
+    this.memo[k] = { r, hasta: Date.now() + 60000 };
+    return structuredClone(r);
+  }
+  panelSQL(u, q) {
     const nivel = String(q.nivel || 'resumen');
     const proceso = /^\d{4}$/.test(String(q.proceso || '')) ? String(q.proceso) : '2024';
     const filtros = (a) => {
@@ -641,6 +689,10 @@ CREATE INDEX IF NOT EXISTS ix_tareas ON tareas(proximo, id);
     return { username: usuario, password: pass };
   }
   federalesDeUsuarios() {
+    if (!this.memo.fedUsuarios) this.memo.fedUsuarios = this.federalesDeUsuariosSQL();
+    return this.memo.fedUsuarios;
+  }
+  federalesDeUsuariosSQL() {
     const sec = this.q('SELECT seccion, distrito, municipio, distrito_federal FROM secciones WHERE distrito_federal > 0');
     const porDist = new Map(), porMun = new Map(), porSec = new Map();
     for (const s of sec) {
@@ -763,34 +815,35 @@ CREATE INDEX IF NOT EXISTS ix_tareas ON tareas(proximo, id);
     this.ctx.storage.setAlarm(Date.now() + 200);
   }
   async alarm() {
-    const ahoraMs = Date.now();
-    const lista = this.q('SELECT * FROM tareas WHERE proximo <= ? ORDER BY id LIMIT 8', ahoraMs);
-    const bloqueados = new Set();
-    for (const t of lista) {
-      // En orden: si una tarea de ese registro falló, las siguientes del mismo registro esperan
-      const antes = this.uno('SELECT 1 x FROM tareas WHERE uuid = ? AND id < ? LIMIT 1', t.uuid, t.id);
-      if (antes || bloqueados.has(t.uuid)) continue;
-      try {
-        const d = JSON.parse(t.datos || '{}');
-        if (t.tipo === 'borrar') await this.google('int_borrar', { r: d.r });
-        else {
-          const r = this.uno('SELECT r.*, s.df_nombre FROM registros r LEFT JOIN secciones s ON s.seccion = r.seccion WHERE r.uuid = ?', t.uuid);
-          if (r) {
-            if (t.tipo === 'guardar') {
-              const res = await this.google('int_guardar', { r: this.filaGoogle(r), frente: d.frente || '', reverso: d.reverso || '' });
-              this.run('UPDATE registros SET carpeta = ?, foto_frente = ?, foto_reverso = ? WHERE uuid = ?', res.carpeta || '', res.foto_frente || '', res.foto_reverso || '', t.uuid);
-            } else await this.google('int_actualizar', { r: this.filaGoogle(r) });
-          }
-        }
-        this.run('DELETE FROM tareas WHERE id = ?', t.id);
-      } catch (e) {
-        bloqueados.add(t.uuid);
-        const intentos = t.intentos + 1;
-        this.run('UPDATE tareas SET intentos = ?, proximo = ?, error = ? WHERE id = ?', intentos, Date.now() + Math.min(60 * 60000, 15000 * 2 ** Math.min(intentos, 8)), String(e.message).slice(0, 300), t.id);
-      }
+    const inicio = Date.now();
+    // Envía a Google de 5 en 5 (cada envío tarda unos segundos), durante máximo 2 minutos por turno
+    while (Date.now() - inicio < 120000) {
+      const lista = this.q(`SELECT * FROM tareas t WHERE t.proximo <= ? AND NOT EXISTS (SELECT 1 FROM tareas t2 WHERE t2.uuid = t.uuid AND t2.id < t.id)
+        ORDER BY t.id LIMIT 5`, Date.now());
+      if (!lista.length) break;
+      await Promise.all(lista.map((t) => this.enviarTarea(t)));
     }
     const sig = this.uno('SELECT MIN(proximo) p FROM tareas');
     if (sig && sig.p) this.ctx.storage.setAlarm(Math.max(sig.p, Date.now() + 200));
+  }
+  async enviarTarea(t) {
+    try {
+      const d = JSON.parse(t.datos || '{}');
+      if (t.tipo === 'borrar') await this.google('int_borrar', { r: d.r });
+      else {
+        const r = this.uno('SELECT r.*, s.df_nombre FROM registros r LEFT JOIN secciones s ON s.seccion = r.seccion WHERE r.uuid = ?', t.uuid);
+        if (r) {
+          if (t.tipo === 'guardar') {
+            const res = await this.google('int_guardar', { r: this.filaGoogle(r), frente: d.frente || '', reverso: d.reverso || '' });
+            this.run('UPDATE registros SET carpeta = ?, foto_frente = ?, foto_reverso = ? WHERE uuid = ?', res.carpeta || '', res.foto_frente || '', res.foto_reverso || '', t.uuid);
+          } else await this.google('int_actualizar', { r: this.filaGoogle(r) });
+        }
+      }
+      this.run('DELETE FROM tareas WHERE id = ?', t.id);
+    } catch (e) {
+      const intentos = t.intentos + 1;
+      this.run('UPDATE tareas SET intentos = ?, proximo = ?, error = ? WHERE id = ?', intentos, Date.now() + Math.min(60 * 60000, 15000 * 2 ** Math.min(intentos, 8)), String(e.message).slice(0, 300), t.id);
+    }
   }
 
   // ------------------------------------------------------------------ migración desde Google (protegida con clave)
