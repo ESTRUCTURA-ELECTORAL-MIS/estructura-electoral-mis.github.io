@@ -1,6 +1,6 @@
 // Service worker: permite abrir la app y capturar sin internet.
 // Los datos nunca pasan por aquí: van directo a Google (otro dominio) y no se guardan en caché.
-const VERSION = 'c6';
+const VERSION = 'c7';
 const SHELL = `shell-${VERSION}`;
 const VENDOR = 'vendor-v2';
 const ARCHIVOS = [
