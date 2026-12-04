@@ -2,6 +2,7 @@
 import { html, raw, render, $, $$, toast, sec4, uuid } from './ui.js';
 import { parseINE, claveValida, curpValida, RE_CURP } from './ine.js';
 import { leerImagen, comprimir } from './ocr.js';
+import { abrirCamara, camaraDisponible } from './camara.js';
 import { pendientePut } from './store.js';
 import { api, llamar } from './api.js';
 import { sincronizar } from './sync.js';
@@ -48,7 +49,7 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
       <div class="paso-titulo">${esFrente ? 'Foto del FRENTE de la INE' : 'Foto del REVERSO de la INE'}</div>
       <p class="muted">${esFrente ? 'Donde viene la foto y el nombre.' : 'Donde vienen los códigos de barras y las letras con <<<.'} Ponga la credencial sobre algo oscuro, con buena luz y sin reflejos.</p>
       <label class="foto-zona" id="zona">
-        ${url ? html`<img src="${url}" alt="Foto ${lado}">` : html`<span class="ico">📷</span><span>Toque aquí para tomar la foto</span>`}
+        ${url ? html`<img src="${url}" alt="Foto ${lado}">` : html`<span class="ico">📷</span><span>Toque aquí para tomar la foto</span><small class="muted">Le aparecerá un recuadro verde: acomode la INE dentro</small>`}
         <input type="file" accept="image/*" capture="environment" id="foto">
       </label>
       ${url ? html`<p class="centro small muted">¿Salió borrosa? Toque la foto para repetirla.</p>` : ''}
@@ -58,8 +59,22 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
       </div>
       ${esFrente ? html`<p class="centro"><button class="btn chico" id="manual" style="border:0;background:none;color:var(--azul-2);text-decoration:underline">Escribir los datos a mano (sin foto)</button></p>` : ''}
     `);
-    $('#foto', el).addEventListener('change', async (e) => {
-      const f = e.target.files[0];
+    const input = $('#foto', el);
+    // Con cámara en la app: se abre con el recuadro verde. Si no se puede, queda la cámara normal del celular
+    if (camaraDisponible()) {
+      $('#zona', el).addEventListener('click', async (e) => {
+        if (e.target === input) return;
+        e.preventDefault();
+        const f = await abrirCamara({
+          titulo: esFrente ? 'FRENTE de la INE' : 'REVERSO de la INE',
+          ayuda: 'Acomode la credencial dentro del recuadro verde, sin reflejos',
+          alNormal: () => input.click(),
+        });
+        if (f) usarFoto(f);
+      });
+    }
+    input.addEventListener('change', (e) => usarFoto(e.target.files[0]));
+    async function usarFoto(f) {
       if (!f) return;
       try {
         const blob = await comprimir(f);
@@ -69,7 +84,7 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
         s.leido = false;
         pasoFoto(lado);
       } catch { toast('No se pudo abrir la foto. Intente de nuevo.', 'mal'); }
-    });
+    }
     $('#atras', el).onclick = () => (esFrente ? salir() : pasoFoto('frente'));
     $('#sig', el).onclick = () => (esFrente ? pasoFoto('reverso') : leer());
     const m = $('#manual', el);
