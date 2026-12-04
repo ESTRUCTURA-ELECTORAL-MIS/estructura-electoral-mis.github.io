@@ -13,6 +13,6 @@
   "durable_objects": { "bindings": [{ "name": "BASE", "class_name": "Base" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Base"] }],
   "vars": {
-    "GOOGLE_URL": "https://script.google.com/macros/s/AKfycbyUQC2iGjUgYfRQv9ZcZ8V1Y15NRO-cKgA7-A1ho0eErgPAfQC2FcHZ5B-ZvCJbyfdx/exec"
+    "GOOGLE_URL": "https://script.google.com/macros/s/AKfycbx8sA-Dvuie4uQbxIWnSh90P-dX32NAcnQIChORQKs6Y6q7mPz4MZq1eeELDt4Uyh1igw/exec"
   }
 }

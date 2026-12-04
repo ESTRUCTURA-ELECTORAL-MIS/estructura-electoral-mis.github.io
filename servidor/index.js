@@ -866,10 +866,10 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   }
 
   // ------------------------------------------------------------------ Google (expedientes y copia en la Hoja), en segundo plano
-  async google(accion, datos) {
+  async google(accion, datos, url) {
     let r;
     try {
-      r = await fetch(this.env.GOOGLE_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      r = await fetch(url || this.env.GOOGLE_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({ accion, datos: { ...datos, secreto: this.env.GOOGLE_SECRETO } }), redirect: 'follow' });
     } catch (e) { throw fallo(504, 'No se pudo conectar con Google. Intente de nuevo.'); }
     let j;
@@ -959,7 +959,38 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     }
     if (a === 'mig_estado') {
       const c = (t) => this.uno(`SELECT COUNT(*) n FROM ${t}`).n;
-      return { usuarios: c('usuarios'), registros: c('registros'), casillas: c('casillas'), secciones: c('secciones'), tareas: c('tareas'), bitacora: c('bitacora') };
+      return { usuarios: c('usuarios'), registros: c('registros'), casillas: c('casillas'), secciones: c('secciones'), tareas: c('tareas'), bitacora: c('bitacora'),
+        fotos_pend: this.uno('SELECT COUNT(DISTINCT uuid) n FROM fotos_pend').n, google: this.env.GOOGLE_URL,
+        errores: this.q('SELECT tipo, uuid, intentos, error FROM tareas WHERE intentos > 0 LIMIT 10'),
+        muestra: this.q('SELECT folio, carpeta, foto_frente, foto_reverso FROM registros ORDER BY folio LIMIT 10') };
+    }
+    // Cambio de cuenta de Google: baja las fotos de la cuenta anterior y vuelve a mandar cada registro a la cuenta nueva,
+    // que crea su expediente (carpeta, fotos, Datos.txt) y la copia en la Hoja. Por páginas (desde = último folio procesado).
+    if (a === 'mig_reenviar') {
+      const ant = String(d.anterior || '');
+      if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(ant) && !(this.env.PRUEBA_LOCAL && /^http:\/\/localhost:\d+\/exec$/.test(ant))) throw fallo(400, 'Falta la dirección anterior');
+      if (ant === this.env.GOOGLE_URL) throw fallo(400, 'La dirección anterior es la misma que la actual');
+      const lista = this.q('SELECT folio, uuid, foto_frente, foto_reverso FROM registros WHERE folio > ? ORDER BY folio LIMIT ?', Number(d.desde) || 0, Math.min(Number(d.cuantos) || 10, 25));
+      const hechos = [];
+      for (const x of lista) {
+        const fotos = {};
+        for (const [lado, id] of [['frente', x.foto_frente], ['reverso', x.foto_reverso]]) {
+          if (!id) continue;
+          try { fotos[lado] = (await this.google('int_foto', { id }, ant)).data || ''; } catch (e) { fotos[lado] = ''; }
+        }
+        // Si alguna foto no se pudo bajar, el registro no se toca (conserva sus fotos en la cuenta anterior) y se reporta
+        if ((x.foto_frente && !fotos.frente) || (x.foto_reverso && !fotos.reverso)) { hechos.push({ folio: x.folio, error: 'no se pudieron bajar sus fotos; no se tocó' }); continue; }
+        this.ctx.storage.transactionSync(() => {
+          this.run("DELETE FROM tareas WHERE uuid = ? AND tipo IN ('guardar','actualizar')", x.uuid);
+          this.run('DELETE FROM fotos_pend WHERE uuid = ?', x.uuid);
+          if (fotos.frente) this.fotoPend(x.uuid, 'frente', fotos.frente);
+          if (fotos.reverso) this.fotoPend(x.uuid, 'reverso', fotos.reverso);
+          this.run("UPDATE registros SET carpeta = '', foto_frente = '', foto_reverso = '' WHERE uuid = ?", x.uuid);
+          this.encolar('guardar', x.uuid, {});
+        });
+        hechos.push({ folio: x.folio, frente: !!fotos.frente, reverso: !!fotos.reverso });
+      }
+      return { hechos, ultimo: lista.length ? lista[lista.length - 1].folio : null, quedan: lista.length ? this.uno('SELECT COUNT(*) n FROM registros WHERE folio > ?', lista[lista.length - 1].folio).n : 0 };
     }
     throw fallo(404, 'Acción desconocida');
   }
