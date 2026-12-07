@@ -35,7 +35,8 @@ export async function traducir(method, path, body, form) {
   if (seg[0] === 'registros' && seg.length === 2 && M === 'DELETE') return { accion: 'borrarRegistro', datos: { id: decodeURIComponent(seg[1]) } };
   if (seg[0] === 'panel') return { accion: 'panel', datos: { ...q, nivel: seg[1] }, respuesta: lista };
   if (p === '/catalogo/opciones') return { accion: 'opciones' };
-  if (p === '/catalogo' && M === 'POST') return { local: () => importarCatalogoExcel(form.get('archivo'), form.get('proceso')) };
+  if (p === '/catalogo' && M === 'POST') return { local: () => importarCatalogoExcel(form.get('archivo'), form.get('proceso'), form.get('revisar') === '1') };
+  if (p === '/catalogo/aplicar' && M === 'POST') return { accion: 'catalogoAplicar', datos: body };
   if (p === '/usuarios' && M === 'GET') return { accion: 'usuarios', respuesta: (r) => r.lista || r };
   if (p === '/usuarios' && M === 'POST') return { accion: 'crearUsuario', datos: body };
   if (p === '/usuarios/importar') return { accion: 'importarUsuarios', datos: { csv: await form.get('archivo').text() } };
@@ -59,13 +60,15 @@ function cargarExcelJS() {
 }
 
 // Lee el Excel oficial en el navegador y lo manda a Google por partes
-export async function importarCatalogoExcel(archivo, proceso = '2024') {
+// revisar: se sube aparte y regresa la revisión (no cambia nada hasta confirmar con /catalogo/aplicar)
+export async function importarCatalogoExcel(archivo, proceso = '2024', revisar = false) {
   const ExcelJS = await cargarExcelJS();
   const filas = await leerCatalogoExcel(ExcelJS, archivo);
+  if (!filas.length) throw new Error('El archivo no trae casillas reconocibles.');
   const PARTE = 1500;
   let r = null;
   for (let i = 0; i < filas.length; i += PARTE) {
-    r = await llamar('catalogoImportar', { filas: filas.slice(i, i + PARTE), ultimo: i + PARTE >= filas.length, proceso });
+    r = await llamar('catalogoImportar', { filas: filas.slice(i, i + PARTE), primero: i === 0, ultimo: i + PARTE >= filas.length, proceso, revisar });
   }
   return { ...r, insertadas: filas.length, errores: [] };
 }

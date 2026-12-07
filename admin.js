@@ -204,7 +204,7 @@ export async function vistaRegistros(el, ctx) {
     <div class="tarjeta" style="padding:12px">
       <div class="fila">
         ${eligeDistrito(ctx) ? html`<div class="crece" style="min-width:180px">${selectDistrito(op, st.distrito)}</div>` : ''}
-        <select id="f-rol" class="crece" style="min-width:120px;flex:1"><option value="">Todos los roles</option>${Object.entries(ROL_TXT).map(([k, v]) => html`<option value="${k}" ${st.rol === k ? 'selected' : ''}>${v}</option>`)}</select>
+        <select id="f-rol" class="crece" style="min-width:120px;flex:1"><option value="">Todos los roles</option>${Object.entries(ROL_TXT).map(([k, v]) => html`<option value="${k}" ${st.rol === k ? 'selected' : ''}>${v}</option>`)}<option value="RCsin" ${st.rol === 'RCsin' ? 'selected' : ''}>RC sin casilla</option></select>
         <input type="tel" inputmode="numeric" id="f-sec" placeholder="Sección" maxlength="4" value="${st.seccion}" style="max-width:120px">
         <input type="search" id="f-clave" class="mono" placeholder="Buscar clave de elector" maxlength="18" value="${st.clave}" style="flex:2;min-width:200px">
         <button class="btn primario" id="buscar">Buscar</button>
@@ -529,27 +529,79 @@ export async function vistaCatalogo(el, ctx, aviso) {
     ${(r.procesos || []).length ? html`<div class="tarjeta"><h2>Elecciones cargadas</h2><ul class="lista-reg">${r.procesos.map((p) => html`<li><div class="crece"><b>${p.nombre}</b></div><span class="etq">${num(p.casillas)} casillas</span></li>`)}</ul></div>` : ''}
     ${aviso ? raw(aviso) : ''}
     <div class="tarjeta">
-      <h2>Agregar o actualizar casillas</h2>
-      <p class="small muted">Suba el Excel del listado de ubicación de casillas (se lee en esta computadora y se guarda en el sistema; tarda 1 a 2 minutos). Cada elección se guarda por separado: cargar una <b>no borra</b> las otras, y los registros ya capturados se conservan.</p>
+      <h2>Cambiar el catálogo de casillas</h2>
+      <p class="small muted">Suba el Excel del listado de ubicación de casillas (se lee en esta computadora; tarda 1 a 2 minutos). <b>Primero se revisa</b>: no se cambia nada hasta que usted confirme. Los registros de personas ya capturados nunca se borran.</p>
       <label class="campo"><span>¿De qué elección es el archivo?</span><select id="proc">
-        <option value="2024">Proceso Local 2023-2024</option><option value="2025">Elección Judicial 2025</option><option value="2027">Proceso Electoral 2026-2027</option></select></label>
-      <label class="campo"><span>Archivo Excel (.xlsx)</span><input type="file" id="arch" accept=".xlsx"></label>
-      <button class="btn primario" id="subir">Cargar casillas</button>
+        <option value="2027" selected>Proceso Electoral 2026-2027</option><option value="2024">Proceso Local 2023-2024</option><option value="2025">Elección Judicial 2025</option></select></label>
+      <label class="campo"><span>Archivo Excel (.xlsx o .csv)</span><input type="file" id="arch" accept=".xlsx,.csv"></label>
+      <button class="btn primario" id="subir">Revisar archivo</button>
       <div id="res" style="margin-top:12px"></div>
     </div>`);
   $('#subir', el).onclick = async () => {
     const f = $('#arch', el).files[0];
     if (!f) return toast('Seleccione el archivo', 'mal');
     const proceso = $('#proc', el).value;
-    const fd = new FormData(); fd.append('archivo', f); fd.append('proceso', proceso);
+    const fd = new FormData(); fd.append('archivo', f); fd.append('proceso', proceso); fd.append('revisar', '1');
     $('#subir', el).disabled = true;
-    render($('#res', el), html`<p class="muted">Procesando… puede tardar 1 a 2 minutos. No cierre esta página.</p>`);
+    render($('#res', el), html`<p class="muted">Leyendo y revisando el archivo… puede tardar 1 a 2 minutos. No cierre esta página.</p>`);
     try {
       const x = await api('/catalogo', { method: 'POST', form: fd });
-      opcionesCache = null;
-      vistaCatalogo(el, ctx, String(html`<div class="aviso ok">✓ ${num(x.insertadas)} casillas de <b>${nombreProceso(proceso)}</b> cargadas. Las demás elecciones se conservaron.</div>`));
-    } catch (e) { render($('#res', el), html`<div class="aviso mal">${e.message}</div>`); $('#subir', el).disabled = false; }
+      mostrarRevision($('#res', el), x, el, ctx);
+    } catch (e) { render($('#res', el), html`<div class="aviso mal">${e.message}</div>`); }
+    $('#subir', el).disabled = false;
   };
+}
+
+// Revisión del Excel nuevo: qué trae, qué se va y a quién afecta; después se confirma
+function mostrarRevision(box, x, el, ctx) {
+  const lista = (arr, f = (v) => v) => (arr.length ? html`<div class="small muted" style="margin-top:4px">${arr.slice(0, 30).map(f).join(', ')}${arr.length > 30 ? '…' : ''}</div>` : '');
+  const s4 = (s) => String(s).padStart(4, '0');
+  const avisos = [];
+  if (x.municipios_que_se_van.length) avisos.push(html`<li><b>${num(x.municipios_que_se_van.length)} municipios de ahora no vienen en el archivo</b> (revise si están escritos distinto)${lista(x.municipios_que_se_van)}</li>`);
+  if (x.municipios_nuevos.length) avisos.push(html`<li>${num(x.municipios_nuevos.length)} municipios nuevos o escritos distinto${lista(x.municipios_nuevos)}</li>`);
+  if (x.distritos_que_se_van.length || x.distritos_nuevos.length) avisos.push(html`<li>Distritos locales que cambian: se van ${x.distritos_que_se_van.join(', ') || 'ninguno'}; nuevos ${x.distritos_nuevos.join(', ') || 'ninguno'}</li>`);
+  if (x.registros_fuera) avisos.push(html`<li><b>${num(x.registros_fuera)} ${x.registros_fuera === 1 ? 'registro es' : 'registros son'}</b> de secciones que no vienen en el archivo. Se conservan, pero en esas secciones ya no se podrá capturar.${lista(x.secciones_fuera, s4)}</li>`);
+  if (x.registros_cambian_zona) avisos.push(html`<li>${num(x.registros_cambian_zona)} ${x.registros_cambian_zona === 1 ? 'registro cambia' : 'registros cambian'} de distrito o municipio porque su sección se movió. Se ajustan solos.${lista(x.secciones_cambian, (s) => `${s4(s.seccion)}: ${s.antes} → ${s.ahora}`)}</li>`);
+  if (x.rc_sin_casilla) avisos.push(html`<li><b>${num(x.rc_sin_casilla)} RC quedarán sin casilla</b> porque su casilla no viene en el archivo. Después búsquelos en Registros con el filtro "RC sin casilla" y asígneles una.${lista(x.casillas_sin_equivalente)}</li>`);
+  if (x.usuarios_afectados) avisos.push(html`<li><b>${num(x.usuarios_afectados)} usuarios</b> tienen un distrito, municipio o sección que no viene en el archivo; revíselos en Usuarios.${lista(x.usuarios_ejemplo, (u) => `${u.usuario} (${u.municipio || 'distrito ' + u.distrito})`)}</li>`);
+  render(box, html`<div class="tarjeta">
+    <h2>Revisión: ${x.nombre}</h2>
+    <div class="kpis">
+      <div class="kpi"><div class="v">${num(x.nuevas.casillas)}</div><div class="l">Casillas</div></div>
+      <div class="kpi"><div class="v">${num(x.nuevas.secciones)}</div><div class="l">Secciones</div></div>
+      <div class="kpi"><div class="v">${num(x.nuevas.municipios)}</div><div class="l">Municipios</div></div>
+      <div class="kpi"><div class="v">${num(x.nuevas.distritos)}</div><div class="l">Distritos locales</div></div>
+    </div>
+    <p class="small">Hoy el sistema tiene: ${x.actuales.map((a) => `${a.nombre} (${num(a.casillas)} casillas)`).join(' · ') || 'nada'}.</p>
+    ${x.rc_pasan ? html`<div class="aviso ok">✓ ${num(x.rc_pasan)} RC pasan solos a la casilla nueva de su misma sección y tipo.</div>` : ''}
+    ${avisos.length ? html`<div class="aviso"><ul style="margin:0;padding-left:18px">${avisos}</ul></div>` : html`<div class="aviso ok">✓ No se encontró nada raro.</div>`}
+    <div class="fila" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+      <button class="btn primario" id="ap-reemplazar">Reemplazar: dejar solo estas casillas</button>
+      <button class="btn" id="ap-agregar">Agregar sin quitar las otras elecciones</button>
+    </div>
+    <div id="ap-res" style="margin-top:10px"></div>
+  </div>`);
+  const aplicar = async (modo) => {
+    const txt = modo === 'reemplazar'
+      ? `Se quitarán TODAS las casillas que hay ahora y quedarán solo las ${num(x.nuevas.casillas)} de ${x.nombre}. Los registros de personas NO se borran. ¿Continuar?`
+      : `Se cargarán las ${num(x.nuevas.casillas)} casillas de ${x.nombre} y se conservarán las de otras elecciones. ¿Continuar?`;
+    if (!confirm(txt)) return;
+    $$('#ap-reemplazar, #ap-agregar', box).forEach((b) => { b.disabled = true; });
+    render($('#ap-res', box), html`<p class="muted">Aplicando… no cierre esta página.</p>`);
+    try {
+      const r = await api('/catalogo/aplicar', { method: 'POST', body: { proceso: x.proceso, casillas: x.nuevas.casillas, modo } });
+      opcionesCache = null;
+      vistaCatalogo(el, ctx, String(html`<div class="aviso ok">✓ Listo: ${num(r.insertadas)} casillas de <b>${x.nombre}</b>${modo === 'reemplazar' ? ' (las anteriores se quitaron)' : ''}.
+        ${r.ajustados ? `${num(r.ajustados)} registros se ajustaron y se pondrán al día en la Hoja de Google en unos minutos.` : ''}
+        ${r.rc_sin_casilla && modo === 'reemplazar' ? html`<br><b>${num(r.rc_sin_casilla)} RC quedaron sin casilla:</b> búsquelos en Registros → "RC sin casilla".` : ''}
+        Los celulares toman el catálogo nuevo la próxima vez que abran la app con internet.</div>`));
+    } catch (e) {
+      render($('#ap-res', box), html`<div class="aviso mal">${e.message}</div>`);
+      $$('#ap-reemplazar, #ap-agregar', box).forEach((b) => { b.disabled = false; });
+    }
+  };
+  $('#ap-reemplazar', box).onclick = () => aplicar('reemplazar');
+  $('#ap-agregar', box).onclick = () => aplicar('agregar');
 }
 
 // ================= BITÁCORA =================

@@ -43,6 +43,7 @@ const sec4 = (n) => String(n).padStart(4, '0');
 const norm = (s) => String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
 const procesoDeId = (id) => { const m = String(id || '').match(/^(\d{4})-\d{4}-/); return m ? m[1] : '2024'; };
 const tipoDeId = (id) => (id ? String(id).split('-').pop() : '');
+const idCasilla = (proceso, seccion, tipo) => (proceso === '2024' ? '' : proceso + '-') + sec4(Number(seccion)) + '-' + tipo;
 const seccionDeId = (id) => { const p = String(id || '').split('-'); return p.length > 1 ? p[p.length - 2] : ''; };
 const listaSecciones = (s) => String(s || '').replace(/[^\d,]/g, ',').split(',').filter(Boolean).map((x) => parseInt(x, 10)).filter((n) => n > 0).join(',');
 const seccionesDe = (u) => String(u.secciones || '').split(/[,\s;]+/).map((x) => parseInt(x, 10)).filter((n) => n > 0);
@@ -106,6 +107,17 @@ export class Base extends DurableObject {
       pct_peticiones: pct(u.p, 100000), pct_escrituras: pct(u.e, 100000), pct_lecturas: pct(u.l, 5000000) };
   }
 
+  // Casillas nuevas en espera de revisión (se suben aquí y solo pasan al sistema cuando el admin confirma)
+  tablaCarga() {
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS casillas_carga (id TEXT PRIMARY KEY, proceso TEXT NOT NULL, distrito INTEGER, distrito_nombre TEXT DEFAULT '', municipio TEXT,
+  seccion INTEGER, tipo TEXT, domicilio TEXT DEFAULT '', ubicacion TEXT DEFAULT '', referencia TEXT DEFAULT '', distrito_federal INTEGER DEFAULT 0, df_nombre TEXT DEFAULT '')`);
+  }
+  indicesCasillas() {
+    this.sql.exec(`CREATE INDEX IF NOT EXISTS ix_cas_sec ON casillas(seccion);
+CREATE INDEX IF NOT EXISTS ix_cas_proc ON casillas(proceso, distrito, municipio, seccion);
+CREATE INDEX IF NOT EXISTS ix_cas_zona ON casillas(distrito, municipio, seccion, tipo);
+CREATE INDEX IF NOT EXISTS ix_cas_df ON casillas(distrito_federal, seccion, tipo);`);
+  }
   crearTablas() {
     this.sql.exec(`
 CREATE TABLE IF NOT EXISTS usuarios (id INTEGER PRIMARY KEY AUTOINCREMENT, usuario TEXT NOT NULL UNIQUE COLLATE NOCASE, hash TEXT NOT NULL, sal TEXT NOT NULL,
@@ -143,6 +155,7 @@ CREATE INDEX IF NOT EXISTS ix_cs_zona ON cas_seccion(proceso, distrito, municipi
 CREATE INDEX IF NOT EXISTS ix_agg_zona ON agg_seccion(distrito, municipio);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 `);
+    this.tablaCarga();
     // Ajustes para gastar menos del plan gratis (una sola vez): índices que no hacen falta y fotos dentro de la tarea
     this.sql.exec('DROP INDEX IF EXISTS ix_reg_cas; DROP INDEX IF EXISTS ix_reg_df; DROP INDEX IF EXISTS ix_tareas; DROP INDEX IF EXISTS ix_tareas_uuid;');
     const cols = this.sql.exec('PRAGMA table_info(tareas)').toArray().map((c) => c.name);
@@ -191,6 +204,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       bootstrap: { f: (u, d) => this.bootstrap(u, d) },
       opciones: { roles: R, f: (u) => this.opciones(u) },
       catalogoImportar: { roles: ['admin'], f: (u, d) => this.catalogoImportar(u, d) },
+      catalogoPrevia: { roles: ['admin'], f: (u, d) => this.catalogoPrevia(String(d.proceso || '')) },
+      catalogoAplicar: { roles: ['admin'], f: (u, d) => this.catalogoAplicar(u, d) },
       existe: { f: (u, d) => { const c = mayus(d.clave, 18); return { existe: RE_CLAVE.test(c) && !!this.uno('SELECT 1 x FROM registros WHERE clave = ?', c) }; } },
       guardar: { f: (u, d) => this.guardar(u, d) },
       registros: { f: (u, d) => this.registros(u, d) },
@@ -381,21 +396,106 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   catalogoImportar(u, d) {
     const nuevas = (d.filas || []).filter((c) => c.distrito && c.municipio && c.seccion && c.tipo);
     const proceso = /^\d{4}$/.test(String(d.proceso || '')) ? String(d.proceso) : '2024';
+    // Carga con revisión: se guarda aparte y no cambia nada hasta que el admin confirma (catalogoAplicar)
+    if (d.revisar) {
+      if (d.primero) this.run('DELETE FROM casillas_carga');
+      this.insertarCasillas(nuevas, proceso, 'casillas_carga');
+      return d.ultimo ? this.catalogoPrevia(proceso) : { recibidas: nuevas.length };
+    }
     this.insertarCasillas(nuevas, proceso);
     if (d.ultimo) { this.reconstruir(); this.bitacora(u, 'importar_catalogo', 'casillas ' + proceso); }
     return { ...this.resumenCatalogo(), insertadas: nuevas.length };
   }
-  insertarCasillas(filas, proceso) {
-    this.memo = {};
+  insertarCasillas(filas, proceso, tabla = 'casillas') {
+    if (tabla === 'casillas') this.memo = {};
     this.ctx.storage.transactionSync(() => {
       for (const c of filas) {
         const tipo = norm(c.tipo).replace(/\s+/g, '');
-        const id = (proceso === '2024' ? '' : proceso + '-') + sec4(c.seccion) + '-' + tipo;
-        this.run(`INSERT OR REPLACE INTO casillas (id, proceso, distrito, distrito_nombre, municipio, seccion, tipo, domicilio, ubicacion, referencia, distrito_federal, df_nombre)
+        const id = idCasilla(proceso, c.seccion, tipo);
+        this.run(`INSERT OR REPLACE INTO ${tabla} (id, proceso, distrito, distrito_nombre, municipio, seccion, tipo, domicilio, ubicacion, referencia, distrito_federal, df_nombre)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, id, proceso, Number(c.distrito), norm(c.distrito_nombre), norm(c.municipio), Number(c.seccion), tipo,
           limpio(c.domicilio, 400), limpio(c.ubicacion, 300), limpio(c.referencia, 300), Number(c.distrito_federal) || 0, norm(c.distrito_federal_nombre || ''));
       }
     });
+  }
+  // Revisión antes de cambiar el catálogo: qué entra, qué se va y a quién afecta. Usa las tablas de conteos (lee poco).
+  catalogoPrevia(proceso) {
+    const n = this.uno(`SELECT COUNT(*) casillas, COUNT(DISTINCT seccion) secciones, COUNT(DISTINCT municipio) municipios, COUNT(DISTINCT distrito) distritos,
+      MIN(proceso) pmin, MAX(proceso) pmax FROM casillas_carga`);
+    if (!n.casillas) throw fallo(400, 'No hay casillas nuevas cargadas. Suba el Excel otra vez.');
+    if (n.pmin !== n.pmax || (proceso && n.pmin !== proceso)) throw fallo(409, 'La carga quedó incompleta o mezclada. Suba el Excel otra vez.');
+    proceso = n.pmin;
+    const secN = new Map(this.q('SELECT seccion, MAX(distrito) distrito, MAX(municipio) municipio FROM casillas_carga GROUP BY seccion').map((x) => [x.seccion, x]));
+    const ids = new Set(this.q('SELECT id FROM casillas_carga').map((x) => x.id));
+    const munN = new Set([...secN.values()].map((x) => x.municipio)), disN = new Set([...secN.values()].map((x) => x.distrito));
+    const munA = this.q('SELECT DISTINCT municipio FROM secciones').map((x) => x.municipio);
+    const disA = this.q('SELECT DISTINCT distrito FROM secciones').map((x) => x.distrito);
+    // Registros por sección (tabla de conteos)
+    let fuera = 0, cambian = 0; const secFuera = [], secCambian = [];
+    for (const a of this.q('SELECT seccion, distrito, municipio, registros FROM agg_seccion WHERE registros > 0')) {
+      const x = secN.get(a.seccion);
+      if (!x) { fuera += a.registros; if (secFuera.length < 30) secFuera.push(a.seccion); } else if (x.distrito !== a.distrito || x.municipio !== a.municipio) {
+        cambian += a.registros; if (secCambian.length < 30) secCambian.push({ seccion: a.seccion, antes: `${a.distrito} ${a.municipio}`, ahora: `${x.distrito} ${x.municipio}` });
+      }
+    }
+    // RC con casilla: pasan a la casilla nueva de la misma sección y tipo, si existe
+    let rcPasan = 0, rcSin = 0; const casSin = [];
+    for (const c of this.q('SELECT casilla_id, n FROM agg_casilla WHERE n > 0')) {
+      if (ids.has(idCasilla(proceso, seccionDeId(c.casilla_id), tipoDeId(c.casilla_id)))) rcPasan += c.n;
+      else { rcSin += c.n; if (casSin.length < 30) casSin.push(`${seccionDeId(c.casilla_id)}-${tipoDeId(c.casilla_id)}`); }
+    }
+    // Usuarios cuya zona ya no existe en el catálogo nuevo
+    const usuarios = this.q("SELECT usuario, rol, distrito, municipio, secciones FROM usuarios WHERE activo = 1 AND rol <> 'admin' AND rol <> 'estatal'").filter((x) =>
+      (x.rol === 'distrito' && !disN.has(x.distrito)) || (x.municipio && !munN.has(x.municipio)) ||
+      (x.rol === 'capturador' && !x.municipio && x.distrito && !disN.has(x.distrito)) ||
+      String(x.secciones || '').split(',').map(Number).filter(Boolean).some((s) => !secN.has(s)));
+    return {
+      proceso, nombre: PROCESOS[proceso] || 'Proceso ' + proceso,
+      nuevas: { casillas: n.casillas, secciones: n.secciones, municipios: n.municipios, distritos: n.distritos },
+      actuales: this.q('SELECT proceso, COUNT(*) casillas FROM casillas GROUP BY proceso ORDER BY proceso').map((x) => ({ ...x, nombre: PROCESOS[x.proceso] || 'Proceso ' + x.proceso })),
+      municipios_que_se_van: munA.filter((m) => !munN.has(m)), municipios_nuevos: [...munN].filter((m) => !munA.includes(m)),
+      distritos_que_se_van: disA.filter((x) => !disN.has(x)), distritos_nuevos: [...disN].filter((x) => !disA.includes(x)).sort((a, b) => a - b),
+      registros_fuera: fuera, secciones_fuera: secFuera, registros_cambian_zona: cambian, secciones_cambian: secCambian,
+      rc_pasan: rcPasan, rc_sin_casilla: rcSin, casillas_sin_equivalente: casSin,
+      usuarios_afectados: usuarios.length, usuarios_ejemplo: usuarios.slice(0, 30).map((x) => ({ usuario: x.usuario, rol: x.rol, distrito: x.distrito, municipio: x.municipio })),
+    };
+  }
+  // Confirma la carga revisada. modo 'reemplazar': quedan solo las casillas nuevas; 'agregar': se cambian solo las de esa elección.
+  catalogoAplicar(u, d) {
+    const prev = this.catalogoPrevia(String(d.proceso || ''));
+    if (Number(d.casillas) !== prev.nuevas.casillas) throw fallo(409, 'La revisión cambió. Vuelva a revisar el archivo.');
+    const reemplazar = d.modo === 'reemplazar', proceso = prev.proceso;
+    const cambiados = new Set();
+    this.memo = {};
+    this.ctx.storage.transactionSync(() => {
+      if (reemplazar) {
+        // Cambio de tabla completo (gasta muchas menos escrituras que borrar e insertar fila por fila)
+        this.run('DROP TABLE casillas');
+        this.run('ALTER TABLE casillas_carga RENAME TO casillas');
+        this.indicesCasillas();
+        this.tablaCarga();
+      } else {
+        this.run('DELETE FROM casillas WHERE proceso = ?', proceso);
+        this.run('INSERT OR REPLACE INTO casillas SELECT * FROM casillas_carga');
+        this.run('DELETE FROM casillas_carga');
+      }
+      // Registros con casilla que ya no existe: pasan a la casilla nueva de la misma sección y tipo; si no hay, quedan sin casilla para reasignar
+      const ids = new Set(this.q('SELECT id FROM casillas').map((x) => x.id));
+      for (const r of this.q("SELECT uuid, casilla_id FROM registros WHERE casilla_id <> ''")) {
+        if (ids.has(r.casilla_id)) continue;
+        const nuevo = idCasilla(proceso, seccionDeId(r.casilla_id), tipoDeId(r.casilla_id));
+        this.run('UPDATE registros SET casilla_id = ? WHERE uuid = ?', ids.has(nuevo) ? nuevo : '', r.uuid); cambiados.add(r.uuid);
+      }
+      // Registros cuya sección cambió de distrito o municipio
+      for (const r of this.q(`SELECT r.uuid FROM registros r JOIN (SELECT seccion, MAX(distrito) d, MAX(municipio) m FROM casillas GROUP BY seccion) s ON s.seccion = r.seccion
+        WHERE r.distrito <> s.d OR r.municipio <> s.m`)) cambiados.add(r.uuid);
+    });
+    this.reconstruir();
+    this.recontarCasillas();
+    // La Hoja de Google se pone al día con los registros que cambiaron (en segundo plano)
+    for (const uuid of cambiados) this.encolar('actualizar', uuid, {});
+    this.bitacora(u, 'importar_catalogo', `${reemplazar ? 'reemplazo' : 'carga'} ${proceso}: ${prev.nuevas.casillas} casillas; ${cambiados.size} registros ajustados`);
+    return { ...this.resumenCatalogo(), insertadas: prev.nuevas.casillas, ajustados: cambiados.size, rc_sin_casilla: prev.rc_sin_casilla };
   }
   // Completa distrito federal, reconstruye tablas por sección y los conteos de casillas con RC
   reconstruir() {
@@ -426,11 +526,18 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       this.run('DELETE FROM cas_seccion');
       this.run(`INSERT INTO cas_seccion SELECT proceso, seccion, MAX(distrito), MAX(distrito_nombre), MAX(municipio), MAX(distrito_federal), MAX(df_nombre), COUNT(*)
         FROM casillas GROUP BY proceso, seccion`);
-      // Registros y conteos toman el distrito federal de su sección
+      // Registros toman distrito local, municipio y distrito federal de su sección (si el catálogo nuevo los cambió)
+      this.run(`UPDATE registros SET distrito = (SELECT s.distrito FROM secciones s WHERE s.seccion = registros.seccion),
+        municipio = (SELECT s.municipio FROM secciones s WHERE s.seccion = registros.seccion)
+        WHERE EXISTS (SELECT 1 FROM secciones s WHERE s.seccion = registros.seccion AND (s.distrito <> registros.distrito OR s.municipio <> registros.municipio))`);
       this.run(`UPDATE registros SET distrito_federal = (SELECT s.distrito_federal FROM secciones s WHERE s.seccion = registros.seccion)
         WHERE EXISTS (SELECT 1 FROM secciones s WHERE s.seccion = registros.seccion AND s.distrito_federal <> registros.distrito_federal)`);
-      this.run('UPDATE agg_seccion SET distrito_federal = (SELECT s.distrito_federal FROM secciones s WHERE s.seccion = agg_seccion.seccion) WHERE EXISTS (SELECT 1 FROM secciones s WHERE s.seccion = agg_seccion.seccion)');
-      this.run('UPDATE agg_dia SET distrito_federal = (SELECT s.distrito_federal FROM secciones s WHERE s.seccion = agg_dia.seccion) WHERE EXISTS (SELECT 1 FROM secciones s WHERE s.seccion = agg_dia.seccion)');
+      // Conteos: solo se reescriben las filas cuya zona cambió (así gasta pocas escrituras aunque haya muchos días capturados)
+      for (const t of ['agg_seccion', 'agg_dia']) {
+        this.run(`UPDATE ${t} SET distrito = (SELECT s.distrito FROM secciones s WHERE s.seccion = ${t}.seccion), municipio = (SELECT s.municipio FROM secciones s WHERE s.seccion = ${t}.seccion),
+          distrito_federal = (SELECT s.distrito_federal FROM secciones s WHERE s.seccion = ${t}.seccion)
+          WHERE EXISTS (SELECT 1 FROM secciones s WHERE s.seccion = ${t}.seccion AND (s.distrito <> ${t}.distrito OR s.municipio <> ${t}.municipio OR s.distrito_federal <> ${t}.distrito_federal))`);
+      }
       this.run('DELETE FROM rc_seccion');
       this.run(`INSERT INTO rc_seccion SELECT proceso, seccion, SUM(n > 0), SUM(prop > 0 AND sup > 0) FROM agg_casilla GROUP BY proceso, seccion`);
     });
@@ -464,6 +571,16 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (dCon || dCom) this.run(`INSERT INTO rc_seccion (proceso, seccion, con_rc, completas) VALUES (?,?,?,?)
       ON CONFLICT(proceso, seccion) DO UPDATE SET con_rc = MAX(0, con_rc + excluded.con_rc), completas = MAX(0, completas + excluded.completas)`,
       c.proceso, c.seccion, dCon, dCom);
+  }
+  // Solo RC por casilla (los ids de casilla cambian con el catálogo); los demás conteos se ajustan en reconstruir sin reescribirse
+  recontarCasillas() {
+    this.ctx.storage.transactionSync(() => {
+      this.run('DELETE FROM agg_casilla');
+      this.run(`INSERT INTO agg_casilla SELECT r.casilla_id, COALESCE(MAX(c.proceso), '2024'), MAX(r.seccion), SUM(r.calidad='propietario'), SUM(r.calidad='suplente'), COUNT(*)
+        FROM registros r LEFT JOIN casillas c ON c.id = r.casilla_id WHERE r.rol = 'RC' AND r.casilla_id <> '' GROUP BY r.casilla_id`);
+      this.run('DELETE FROM rc_seccion');
+      this.run(`INSERT INTO rc_seccion SELECT proceso, seccion, SUM(n > 0), SUM(prop > 0 AND sup > 0) FROM agg_casilla GROUP BY proceso, seccion`);
+    });
   }
   recontarTodo() {
     this.ctx.storage.transactionSync(() => {
@@ -501,9 +618,9 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (!zona || !this.enAlcance(u, zona)) throw fallo(403, `La sección ${sec4(seccion)} no está asignada a usted o no existe en el catálogo`, 'SECCION');
     let casilla_id = '';
     if (d.casilla_id) {
-      const c = this.uno('SELECT seccion FROM casillas WHERE id = ?', String(d.casilla_id));
+      const c = this.casillaVigente(d.casilla_id);
       if (!c || c.seccion !== seccion) throw fallo(400, 'La casilla no corresponde a la sección');
-      casilla_id = String(d.casilla_id);
+      casilla_id = c.id;
     }
     if (d.rol === 'RC' && !casilla_id) throw fallo(400, 'Seleccione la casilla del RC');
     if (this.uno('SELECT 1 x FROM registros WHERE clave = ?', clave)) throw fallo(409, 'Esta clave de elector ya está registrada', 'DUPLICADA');
@@ -528,6 +645,12 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     return { id: uuid, folio, status: 201 };
   }
 
+  // Casilla por id; si ya no existe (cambió el catálogo mientras el celular estaba sin internet), la de la misma sección y tipo
+  casillaVigente(id) {
+    id = String(id);
+    return this.uno('SELECT id, seccion FROM casillas WHERE id = ?', id) ||
+      this.uno('SELECT id, seccion FROM casillas WHERE seccion = ? AND tipo = ? ORDER BY proceso DESC LIMIT 1', Number(seccionDeId(id)), tipoDeId(id));
+  }
   publicoRegistro(r) {
     return { distrito_federal: r.distrito_federal || null, distrito_federal_nombre: r.df_nombre || '', id: r.uuid, folio: r.folio, uuid: r.uuid,
       nombre: r.nombre, paterno: r.paterno, materno: r.materno, clave: r.clave, curp: r.curp, domicilio: r.domicilio, telefono: r.telefono, seccion: r.seccion,
@@ -543,13 +666,14 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (q.municipio) { w.push('r.municipio = ?'); p.push(String(q.municipio)); }
     if (q.seccion) { w.push('r.seccion = ?'); p.push(Number(q.seccion)); }
     if (q.rol && ROLES.includes(q.rol)) { w.push('r.rol = ?'); p.push(q.rol); }
+    if (q.rol === 'RCsin') w.push("r.rol = 'RC' AND r.casilla_id = ''"); // RC que se quedaron sin casilla al cambiar el catálogo
     if (q.capturador && u.rol !== 'capturador') { w.push('r.capturador_id = ?'); p.push(Number(q.capturador)); }
     if (q.clave) { w.push('r.clave = ?'); p.push(String(q.clave).toUpperCase().replace(/[^A-Z0-9]/g, '')); }
     return { w: w.join(' AND '), p };
   }
   // Total sin recorrer todos los registros cuando se puede usar la tabla de conteos
   totalRegistros(u, q) {
-    if (!q.clave && !q.capturador) {
+    if (!q.clave && !q.capturador && q.rol !== 'RCsin') {
       if (u.rol === 'capturador') {
         if (!q.municipio && !q.seccion && !q.rol) return (this.uno('SELECT registros FROM agg_capturador WHERE capturador_id = ?', u.id) || { registros: 0 }).registros;
       } else {
@@ -630,8 +754,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const rol = ROLES.includes(d.rol) ? d.rol : r.rol;
     const conCal = ['RC', 'RG', 'RP'].includes(rol);
     const calidad = conCal ? (['propietario', 'suplente'].includes(d.calidad) ? d.calidad : (r.calidad || '')) : '';
-    const cas = d.casilla_id === null ? '' : (d.casilla_id !== undefined ? String(d.casilla_id) : (r.casilla_id || ''));
-    if (cas) { const c = this.uno('SELECT seccion FROM casillas WHERE id = ?', cas); if (!c || c.seccion !== r.seccion) throw fallo(400, 'La casilla no corresponde a la sección'); }
+    let cas = d.casilla_id === null ? '' : (d.casilla_id !== undefined ? String(d.casilla_id) : (r.casilla_id || ''));
+    if (cas) { const c = this.casillaVigente(cas); if (!c || c.seccion !== r.seccion) throw fallo(400, 'La casilla no corresponde a la sección'); cas = c.id; }
     if (rol === 'RC' && !cas) throw fallo(400, 'Seleccione la casilla del RC');
     if (conCal && !calidad) throw fallo(400, 'Indique propietario o suplente');
     const nuevo = { ...r, rol, calidad, casilla_id: cas, telefono: d.telefono !== undefined ? soloTel(d.telefono) : r.telefono, actualizado: ahora() };
