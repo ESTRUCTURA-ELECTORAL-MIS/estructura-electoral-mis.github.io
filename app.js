@@ -147,7 +147,7 @@ function pantallaCompromiso() {
 function pantallaPassword(obligatorio) {
   render(app, html`<main style="max-width:460px">
     <h1>${obligatorio ? 'Cree su contraseña' : 'Cambiar contraseña'}</h1>
-    ${obligatorio ? html`<p class="muted">Por seguridad, cambie la contraseña que le dieron por una propia. Mínimo 8 caracteres. No la comparta.</p>` : ''}
+    ${obligatorio ? html`<p class="muted">Por seguridad, cambie la contraseña que le dieron por una propia: mínimo ${ctx.user.rol === 'capturador' ? 8 : 10} caracteres, que no sea su usuario ni algo fácil como 12345678. No la comparta.</p>` : ''}
     <form class="tarjeta" id="f">
       <label class="campo"><span>Contraseña actual</span><input type="password" name="a" autocomplete="current-password" required></label>
       <label class="campo"><span>Nueva contraseña</span><input type="password" name="n" autocomplete="new-password" minlength="8" required></label>

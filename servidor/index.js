@@ -3,7 +3,8 @@
 // - Google (Apps Script) conserva los expedientes con fotos de INE y una copia de cada registro en la Hoja (se envía en segundo plano).
 import { DurableObject } from 'cloudflare:workers';
 
-const cabeceras = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+const cabeceras = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'", 'Referrer-Policy': 'no-referrer' };
 const respuesta = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: cabeceras });
 
 export default {
@@ -12,7 +13,9 @@ export default {
     if (url.pathname === '/api/exec') {
       if (req.method !== 'POST') return respuesta({ ok: false, status: 405, error: 'Método no permitido' }, 405);
       const base = env.BASE.get(env.BASE.idFromName('principal'));
-      try { return await base.fetch(req); } // el cuerpo pasa directo, sin procesarlo aquí
+      const h = new Headers(req.headers);
+      h.set('x-ip-cliente', req.headers.get('CF-Connecting-IP') || '');
+      try { return await base.fetch(new Request(req, { headers: h })); } // el cuerpo pasa directo, sin procesarlo aquí
       catch (e) {
         console.error('base', e && e.message);
         // El celular conserva lo capturado y lo vuelve a enviar solo
@@ -30,6 +33,8 @@ const RE_CLAVE = /^[A-Z]{6}\d{8}[HMX]\d{3}$/;
 const RE_CURP = /^[A-Z][AEIOUX][A-Z]{2}\d{6}[HMX][A-Z]{2}[B-DF-HJ-NP-TV-Z]{3}[A-Z\d]\d$/;
 const PROCESOS = { 2024: 'Proceso Local 2023-2024', 2025: 'Elección Judicial 2025', 2027: 'Proceso Electoral 2026-2027' };
 const DIAS_SESION = 30;
+const DIAS_SESION_JEFES = 7; // administradores y coordinadores: ven datos de mucha gente
+const MAX_FALLOS_IP = 40;    // intentos fallidos por dirección de internet en 15 min (muchos celulares comparten dirección)
 const MX_OFFSET = 6 * 3600 * 1000; // Michoacán: UTC-6 todo el año
 
 function fallo(status, msg, code) { const e = new Error(msg); e.status = status; e.code = code; return e; }
@@ -59,8 +64,42 @@ const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart
 const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_');
 const desdeB64url = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 async function sha256hex(s) { return hex(await crypto.subtle.digest('SHA-256', enc.encode(s))); }
-// Mismo método que se usaba en Google, para que las contraseñas actuales sigan sirviendo
-async function hashPass(pass, sal) { let h = sal + '|' + pass; for (let i = 0; i < 200; i++) h = await sha256hex(h + sal); return h; }
+// Método viejo (el de Google): solo para revisar contraseñas que aún no se han mejorado
+async function hashViejo(pass, sal) { let h = sal + '|' + pass; for (let i = 0; i < 200; i++) h = await sha256hex(h + sal); return h; }
+// PBKDF2-SHA256: cada intento cuesta mucho más a quien quiera adivinar contraseñas robadas
+const ITERACIONES = 60000;
+async function pbkdf2(pass, sal, iter) {
+  const k = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveBits']);
+  const b = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode(sal), iterations: iter }, k, 256);
+  return `p2$${iter}$${hex(b)}`;
+}
+async function hashPass(pass, sal) { return pbkdf2(pass, sal, ITERACIONES); }
+function iguales(a, b) {
+  a = String(a); b = String(b);
+  let x = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) x |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  return x === 0;
+}
+async function passCorrecta(pass, sal, guardado) {
+  guardado = String(guardado || '');
+  if (guardado.startsWith('p2$')) return iguales(await pbkdf2(pass, sal, Number(guardado.split('$')[1]) || ITERACIONES), guardado);
+  return iguales(await hashViejo(pass, sal), guardado);
+}
+// Contraseñas fáciles de adivinar
+const COMUNES = ['password', 'contrasena', 'contraseña', 'qwerty', 'sombrero', 'michoacan', 'morelia', 'mexico', 'admin', 'administrador', 'usuario',
+  'clave', 'estructura', 'electoral', 'independiente', 'candidato', 'eleccion', 'iloveyou', 'abc123', 'teamo'];
+function passDebil(pass, usuario, rol) {
+  const p = String(pass || ''), b = norm(p).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const min = rol && rol !== 'capturador' ? 10 : 8;
+  if (p.length < min) return `La contraseña debe tener al menos ${min} caracteres`;
+  if (/^(.)\1+$/.test(p) || /^(..)\1+$/.test(p)) return 'La contraseña es muy fácil de adivinar';
+  const sec = '01234567890123456789 abcdefghijklmnopqrstuvwxyz qwertyuiopasdfghjklzxcvbnm';
+  const sinNum = b.replace(/\d+$/, '');
+  if (sec.includes(b) || sec.split('').reverse().join('').includes(b) || /^\d+$/.test(b) && b.length < 12) return 'La contraseña es muy fácil de adivinar (no use solo números ni secuencias)';
+  if (usuario && b.includes(String(usuario).toLowerCase().replace(/[^a-z0-9]/g, '')) && String(usuario).length >= 3) return 'La contraseña no debe contener su usuario';
+  if (COMUNES.some((c) => sinNum === norm(c).toLowerCase() || sinNum === norm(c).toLowerCase() + 'mis')) return 'La contraseña es muy común; use otra';
+  return '';
+}
 function passAleatoria() {
   const a = 'abcdefghjkmnpqrstuvwxyz23456789'; const r = crypto.getRandomValues(new Uint8Array(10));
   return [...r].map((b) => a[b % a.length]).join('');
@@ -160,6 +199,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     this.sql.exec('DROP INDEX IF EXISTS ix_reg_cas; DROP INDEX IF EXISTS ix_reg_df; DROP INDEX IF EXISTS ix_tareas; DROP INDEX IF EXISTS ix_tareas_uuid;');
     const cols = this.sql.exec('PRAGMA table_info(tareas)').toArray().map((c) => c.name);
     if (!cols.includes('frente')) this.sql.exec('ALTER TABLE tareas ADD COLUMN frente BLOB; ALTER TABLE tareas ADD COLUMN reverso BLOB;');
+    if (!this.sql.exec('PRAGMA table_info(bitacora)').toArray().some((c) => c.name === 'ip')) this.sql.exec("ALTER TABLE bitacora ADD COLUMN ip TEXT DEFAULT ''");
   }
 
   // ------------------------------------------------------------------ entrada
@@ -167,6 +207,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     let res;
     try {
       const body = await req.json();
+      this.ip = String(req.headers.get('x-ip-cliente') || '').slice(0, 45);
       this.lect = 0; this.escr = 0;
       this.contarPeticion();
       res = await this.manejar(body || {});
@@ -174,7 +215,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       if (res && res.ok === undefined) res.ok = true;
     } catch (e) {
       if (!e.status) console.error(e && e.stack);
-      res = { ok: false, status: e.status || 500, error: e.status ? e.message : 'Error del servidor: ' + (e && e.message), code: e.code };
+      res = { ok: false, status: e.status || 500, error: e.status ? e.message : 'Error del servidor. Intente de nuevo en un momento.', code: e.code };
     }
     return respuesta(res);
   }
@@ -185,7 +226,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (a.startsWith('mig_')) return this.migracion(a, d);
     if (a === 'login') return this.login(d);
     const u = await this.autenticar(req.token);
-    const fn = this.acciones()[a];
+    const lista = this.acciones();
+    const fn = Object.hasOwn(lista, a) ? lista[a] : null;
     if (!fn) throw fallo(404, 'Acción desconocida');
     if (!fn.libre) {
       if (!u.acepto_compromiso) throw fallo(403, 'Debe aceptar la carta compromiso', 'COMPROMISO');
@@ -221,7 +263,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       editarUsuario: { roles: R, f: (u, d) => this.editarUsuario(u, d) },
       borrarUsuario: { roles: R, f: (u, d) => this.borrarUsuario(u, d) },
       resetUsuario: { roles: R, f: (u, d) => this.resetUsuario(u, d) },
-      bitacora: { roles: ['admin'], f: () => ({ lista: this.q('SELECT fecha ts, usuario username, accion, detalle FROM bitacora ORDER BY id DESC LIMIT 300').map((b) => ({ ...b, ip: '' })) }) },
+      bitacora: { roles: ['admin'], f: () => ({ lista: this.q("SELECT fecha ts, usuario username, accion, detalle, COALESCE(ip, '') ip FROM bitacora ORDER BY id DESC LIMIT 300") }) },
       // Frente y reverso se leen al mismo tiempo (la mitad de espera)
       leerINE: { f: async (u, d) => { this.validarImagen(d.frente, true); this.validarImagen(d.reverso, false); const [a, b] = await Promise.all([this.leerGoogle(d.frente), d.reverso ? this.leerGoogle(d.reverso) : { frente: '' }]); return { frente: a.frente || '', reverso: b.frente || '' }; } },
       pendientesGoogle: { roles: ['admin'], f: () => ({ pendientes: this.uno('SELECT COUNT(*) n FROM tareas').n }) },
@@ -235,7 +277,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   }
   bitacora(u, accion, detalle) {
     try {
-      this.run('INSERT INTO bitacora (fecha, usuario, accion, detalle) VALUES (?,?,?,?)', ahora(), u ? u.usuario : '', accion, detalle ? String(detalle).slice(0, 300) : '');
+      this.run('INSERT INTO bitacora (fecha, usuario, accion, detalle, ip) VALUES (?,?,?,?,?)', ahora(), u ? u.usuario : '', accion, detalle ? String(detalle).slice(0, 300) : '', this.ip || '');
       if (Math.random() < 0.01) this.run('DELETE FROM bitacora WHERE id < (SELECT MAX(id) - 5000 FROM bitacora)');
     } catch (e) { /* */ }
   }
@@ -262,7 +304,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (!u || !u.activo || u.tv !== d.tv) throw fallo(401, 'Sesión no válida. Vuelva a entrar.');
     return u;
   }
-  tokenPara(u) { return this.firmar({ uid: u.id, tv: u.tv, exp: Date.now() + DIAS_SESION * 86400000 }); }
+  tokenPara(u) { return this.firmar({ uid: u.id, tv: u.tv, exp: Date.now() + (u.rol === 'capturador' ? DIAS_SESION : DIAS_SESION_JEFES) * 86400000 }); }
   usuario(id) {
     const r = this.uno('SELECT * FROM usuarios WHERE id = ?', Number(id));
     return r ? this.normUsuario(r) : null;
@@ -278,18 +320,26 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   }
 
   async login(d) {
-    const usuario = String(d.username || '').trim().toLowerCase();
+    const usuario = String(d.username || '').trim().toLowerCase().slice(0, 60);
     const f = this.uno('SELECT n, hasta FROM fallos WHERE usuario = ?', usuario);
     if (f && f.n >= 10 && f.hasta > Date.now()) throw fallo(429, 'Demasiados intentos. Espere 15 minutos.');
+    const kip = this.ip ? 'ip:' + this.ip : '';
+    const fi = kip ? this.uno('SELECT n, hasta FROM fallos WHERE usuario = ?', kip) : null;
+    if (fi && fi.n >= MAX_FALLOS_IP && fi.hasta > Date.now()) throw fallo(429, 'Demasiados intentos desde esta conexión. Espere 15 minutos.');
     const r = this.uno('SELECT * FROM usuarios WHERE usuario = ?', usuario);
-    if (!r || Number(r.activo) !== 1 || (await hashPass(String(d.password || ''), String(r.sal))) !== String(r.hash)) {
-      const n = f && f.hasta > Date.now() ? f.n + 1 : 1;
-      this.run('INSERT OR REPLACE INTO fallos (usuario, n, hasta) VALUES (?,?,?)', usuario.slice(0, 60), n, Date.now() + 15 * 60000);
+    const pass = String(d.password || '').slice(0, 200);
+    // Si el usuario no existe se hace el mismo cálculo, para no delatar qué usuarios existen por el tiempo de respuesta
+    const bien = r ? await passCorrecta(pass, String(r.sal), r.hash) : (await hashPass(pass, 'x'), false);
+    if (!r || Number(r.activo) !== 1 || !bien) {
+      const sumar = (k, x) => this.run('INSERT OR REPLACE INTO fallos (usuario, n, hasta) VALUES (?,?,?)', k, x && x.hasta > Date.now() ? x.n + 1 : 1, Date.now() + 15 * 60000);
+      sumar(usuario, f); if (kip) sumar(kip, fi);
       if (Math.random() < 0.02) this.run('DELETE FROM fallos WHERE hasta < ?', Date.now()); // limpia intentos viejos
       this.bitacora({ usuario }, 'login_fallido');
       throw fallo(401, 'Usuario o contraseña incorrectos');
     }
     this.run('DELETE FROM fallos WHERE usuario = ?', usuario);
+    // Contraseña guardada con el método viejo: se mejora ahora que se conoce
+    if (!String(r.hash).startsWith('p2$')) this.run('UPDATE usuarios SET hash = ? WHERE id = ?', await hashPass(pass, String(r.sal)), r.id);
     this.run('UPDATE usuarios SET ultimo_acceso = ? WHERE id = ?', ahora(), r.id);
     const u = this.usuario(r.id);
     this.bitacora(u, 'login');
@@ -302,8 +352,11 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     return { user: this.publico(this.usuario(u.id)) };
   }
   async password(u, d) {
-    if ((await hashPass(String(d.actual || ''), u.sal)) !== u.hash) throw fallo(400, 'La contraseña actual no es correcta');
-    if (String(d.nueva || '').length < 8) throw fallo(400, 'La nueva contraseña debe tener al menos 8 caracteres');
+    if (!(await passCorrecta(String(d.actual || '').slice(0, 200), u.sal, u.hash))) throw fallo(400, 'La contraseña actual no es correcta');
+    const debil = passDebil(d.nueva, u.usuario, u.rol);
+    if (debil) throw fallo(400, debil);
+    if (String(d.nueva).length > 200) throw fallo(400, 'La contraseña es demasiado larga');
+    if (String(d.nueva) === String(d.actual)) throw fallo(400, 'La nueva contraseña debe ser distinta de la actual');
     const sal = crypto.randomUUID();
     this.run('UPDATE usuarios SET hash = ?, sal = ?, debe_cambiar = 0, tv = tv + 1 WHERE id = ?', await hashPass(String(d.nueva), sal), sal, u.id);
     this.bitacora(u, 'cambio_password');
@@ -955,7 +1008,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const usuario = String(d.username || '').trim().toLowerCase();
     if (!/^[a-z0-9._-]{3,40}$/.test(usuario)) throw fallo(400, `Usuario inválido "${usuario}" (solo letras, números, punto o guion)`);
     if (this.uno('SELECT 1 x FROM usuarios WHERE usuario = ?', usuario)) throw fallo(409, `El usuario "${usuario}" ya existe`);
-    const pass = d.password && String(d.password).length >= 8 ? String(d.password) : passAleatoria();
+    if (d.password) { const debil = passDebil(d.password, usuario, v.rol); if (debil) throw fallo(400, debil); }
+    const pass = d.password ? String(d.password).slice(0, 200) : passAleatoria();
     const sal = crypto.randomUUID();
     this.run(`INSERT INTO usuarios (usuario, hash, sal, nombre, telefono, rol, distrito, municipio, secciones, distrito_federal, creado) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       usuario, await hashPass(pass, sal), sal, limpio(d.nombre, 100), soloTel(d.telefono), v.rol, v.distrito, v.municipio !== undefined ? v.municipio : v.rol === 'capturador' && !v.estado && d.municipio ? norm(d.municipio) : '',
@@ -1166,7 +1220,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 
   // ------------------------------------------------------------------ migración desde Google (protegida con clave)
   async migracion(a, d) {
-    if (!this.env.SECRETO_MIGRACION || String(d.clave || '') !== this.env.SECRETO_MIGRACION) throw fallo(403, 'No autorizado');
+    if (!this.env.PRUEBA_LOCAL && !this.env.PERMITIR_MIGRACION) throw fallo(404, 'Acción desconocida');
+    if (!this.env.SECRETO_MIGRACION || String(this.env.SECRETO_MIGRACION).length < 3 || !iguales(String(d.clave || ''), this.env.SECRETO_MIGRACION)) throw fallo(403, 'No autorizado');
     if (a === 'mig_casillas') { this.insertarCasillas(d.filas || [], String(d.proceso || '2024')); return { n: (d.filas || []).length }; }
     if (a === 'mig_reconstruir') { this.reconstruir(); this.recontarTodo(); return this.resumenCatalogo(); }
     if (a === 'mig_usuarios') {
