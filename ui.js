@@ -35,7 +35,10 @@ export function toast(msg, tipo = '') {
 export const num = (n) => Number(n || 0).toLocaleString('es-MX');
 export const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 export const sec4 = (s) => String(s ?? '').padStart(4, '0');
-export const ROL_TXT = { firma: 'Firma', RC: 'RC', RG: 'RG', RP: 'RP', apoyo: 'Apoyo' };
+// Roles de captura (no hay representantes de partido: la estructura es del candidato independiente)
+export const ROL_TXT = { firma: 'Firma', RC: 'RC', RG: 'RG', apoyo: 'Apoyo' };
+// Para mostrar registros viejos que hubieran quedado con otro rol
+export const rolTxt = (r) => ROL_TXT[r] || String(r || '');
 export const fecha = (s) => {
   if (!s) return '';
   const d = new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z');

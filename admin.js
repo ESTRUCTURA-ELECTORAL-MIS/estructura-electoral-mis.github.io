@@ -1,5 +1,5 @@
 // Pantallas para administrador y responsable de distrito
-import { html, raw, render, $, $$, toast, num, pct, sec4, ROL_TXT, fecha, dialogo, barra, esc } from './ui.js';
+import { html, raw, render, $, $$, toast, num, pct, sec4, ROL_TXT, rolTxt, fecha, dialogo, barra, esc } from './ui.js';
 import { api, descargar, imagenAutenticada } from './api.js';
 
 const NOMBRE_PROCESO = { '2024': 'Local 2023-2024', '2025': 'Judicial 2025', '2027': 'Electoral 2026-2027' };
@@ -93,7 +93,6 @@ export async function vistaPanel(el, ctx) {
       <div class="kpi"><div class="v">${num(r.hoy)}</div><div class="l">Registros hoy</div></div>
       <div class="kpi"><div class="v">${num(r.rc)}</div><div class="l">RC</div></div>
       <div class="kpi"><div class="v">${num(r.rg)}</div><div class="l">RG</div></div>
-      <div class="kpi"><div class="v">${num(r.rp)}</div><div class="l">RP</div></div>
       <div class="kpi"><div class="v">${num(r.firma + r.apoyo)}</div><div class="l">Firma / apoyo</div></div>
       <div class="kpi"><div class="v">${num(r.capturadores)}</div><div class="l">Capturadores activos</div></div>
       ${r.uso ? usoServidor(r) : ''}`);
@@ -143,7 +142,7 @@ function tablaCobertura(t, datos, st, onClick) {
           ${nivel !== 'distritos' && nivel !== 'federales' ? html`<th>Municipio</th>` : ''}
           ${nivel === 'secciones' ? html`<th>Sección</th>` : ''}
           <th class="num">Casillas</th><th class="num">Con RC</th><th class="num">Faltan</th><th style="min-width:110px">Avance</th>
-          <th class="num">Registros</th><th class="num">RC</th><th class="num">RG</th><th class="num">RP</th>
+          <th class="num">Registros</th><th class="num">RC</th><th class="num">RG</th>
         </tr></thead>
         <tbody>${filas.map((x, i) => html`<tr class="click" data-i="${datos.indexOf(x)}">
           ${nivel === 'distritos' ? html`<td><b>${x.distrito}</b> ${x.nombre}</td>` : ''}
@@ -153,7 +152,7 @@ function tablaCobertura(t, datos, st, onClick) {
           <td class="num">${num(x.casillas)}</td><td class="num">${num(x.con_rc)}</td>
           <td class="num">${x.faltan ? html`<b>${num(x.faltan)}</b>` : html`<span class="etq ok">✓ 0</span>`}</td>
           <td><div class="fila" style="gap:6px;flex-wrap:nowrap">${barra(x.con_rc, x.casillas)}<span class="small muted">${pct(x.con_rc, x.casillas)}%</span></div></td>
-          <td class="num">${num(x.registros)}</td><td class="num">${num(x.rc)}</td><td class="num">${num(x.rg)}</td><td class="num">${num(x.rp)}</td>
+          <td class="num">${num(x.registros)}</td><td class="num">${num(x.rc)}</td><td class="num">${num(x.rg)}</td>
         </tr>`)}</tbody>
         <tfoot><tr><td colspan="${nivel === 'secciones' ? 2 : 1}"><b>Total (${num(filas.length)})</b></td>
           <td class="num"><b>${num(tot.c)}</b></td><td class="num"><b>${num(tot.r)}</b></td><td class="num"><b>${num(tot.c - tot.r)}</b></td>
@@ -235,7 +234,7 @@ export async function vistaRegistros(el, ctx) {
           <tbody>${r.registros.map((x, i) => html`<tr class="click" data-i="${i}">
             <td class="muted">${x.folio}</td><td><b>${x.nombre} ${x.paterno} ${x.materno}</b></td><td class="mono small">${x.clave}</td>
             <td>${sec4(x.seccion)}</td><td>${x.casilla_tipo || '—'}</td>
-            <td><span class="etq">${ROL_TXT[x.rol]}</span> ${x.calidad ? html`<span class="small muted">${x.calidad}</span>` : ''}</td>
+            <td><span class="etq">${rolTxt(x.rol)}</span> ${x.calidad ? html`<span class="small muted">${x.calidad}</span>` : ''}</td>
             <td class="small">${x.capturador}</td><td class="small muted">${fecha(x.created_at)}</td></tr>`)}</tbody></table></div>
           <div class="fila" style="margin-top:10px;justify-content:center">
             <button class="btn chico" id="ant" ${st.page <= 1 ? 'disabled' : ''}>← Anterior</button>

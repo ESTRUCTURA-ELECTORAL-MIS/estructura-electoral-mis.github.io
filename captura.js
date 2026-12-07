@@ -18,7 +18,6 @@ const ROLES = [
   ['firma', 'Firma', 'Solo firma'],
   ['RC', 'RC', 'Rep. de casilla'],
   ['RG', 'RG', 'Rep. general'],
-  ['RP', 'RP', 'Rep. partido'],
   ['apoyo', 'Apoyo', 'Ayuda general'],
 ];
 
@@ -260,7 +259,7 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
     if (!procesos.includes(s.proceso)) s.proceso = procesoPreferido(procesos);
     const cas = todas.filter((c) => procesoDe(c) === s.proceso);
     if (s.casilla_id && !cas.some((c) => c.id === s.casilla_id)) s.casilla_id = null;
-    const necesitaCalidad = ['RC', 'RG', 'RP'].includes(s.rol);
+    const necesitaCalidad = ['RC', 'RG'].includes(s.rol);
     if (s.rol === 'RC' && !s.casilla_id) {
       const b = cas.find((c) => /^B/.test(c.tipo)) || cas[0];
       s.casilla_id = b ? b.id : null; // preselecciona la básica B1
@@ -297,7 +296,7 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
         <button class="btn grande exito" id="guardar">Guardar</button>
       </div>`);
     const tel = () => { s.d.telefono = $('#tel', el).value; };
-    $$('[data-rol]', el).forEach((b) => (b.onclick = () => { tel(); s.rol = b.dataset.rol; if (!['RC', 'RG', 'RP'].includes(s.rol)) s.calidad = ''; pasoRol(); }));
+    $$('[data-rol]', el).forEach((b) => (b.onclick = () => { tel(); s.rol = b.dataset.rol; if (!['RC', 'RG'].includes(s.rol)) s.calidad = ''; pasoRol(); }));
     $$('[data-cal]', el).forEach((b) => (b.onclick = () => { tel(); s.calidad = b.dataset.cal; pasoRol(); }));
     $$('[data-proc]', el).forEach((b) => (b.onclick = () => { tel(); s.proceso = b.dataset.proc; s.casilla_id = null; pasoRol(); }));
     $$('[data-cas]', el).forEach((b) => (b.onclick = () => { tel(); s.casilla_id = b.dataset.cas; pasoRol(); }));
@@ -307,7 +306,7 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
       tel();
       const t = s.d.telefono.replace(/\D/g, '');
       if (!s.rol) return toast('Seleccione cómo va a ayudar', 'mal');
-      if (['RC', 'RG', 'RP'].includes(s.rol) && !s.calidad) return toast('Seleccione propietario o suplente', 'mal');
+      if (['RC', 'RG'].includes(s.rol) && !s.calidad) return toast('Seleccione propietario o suplente', 'mal');
       if (s.rol === 'RC' && !s.casilla_id) return toast('Seleccione la casilla', 'mal');
       if (t && t.length !== 10) return toast('El teléfono debe tener 10 dígitos', 'mal');
       if (!s.permiso) return toast('Falta marcar el permiso de la persona', 'mal');
@@ -320,7 +319,7 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
     const id = previo ? previo.uuid : uuid();
     const datos = {
       uuid: id, ...s.d, telefono: s.d.telefono.replace(/\D/g, ''), seccion: parseInt(s.d.seccion, 10),
-      rol: s.rol, calidad: ['RC', 'RG', 'RP'].includes(s.rol) ? s.calidad : null,
+      rol: s.rol, calidad: ['RC', 'RG'].includes(s.rol) ? s.calidad : null,
       casilla_id: s.rol === 'RC' ? s.casilla_id : null, consentimiento: true, capturado_at: new Date().toISOString(),
     };
     try {

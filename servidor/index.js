@@ -24,7 +24,8 @@ export default {
 };
 
 // ---------------------------------------------------------------------------------------------
-const ROLES = ['firma', 'RC', 'RG', 'RP', 'apoyo'];
+// Sin representantes de partido (RP): la estructura es del candidato independiente
+const ROLES = ['firma', 'RC', 'RG', 'apoyo'];
 const RE_CLAVE = /^[A-Z]{6}\d{8}[HMX]\d{3}$/;
 const RE_CURP = /^[A-Z][AEIOUX][A-Z]{2}\d{6}[HMX][A-Z]{2}[B-DF-HJ-NP-TV-Z]{3}[A-Z\d]\d$/;
 const PROCESOS = { 2024: 'Proceso Local 2023-2024', 2025: 'Elección Judicial 2025', 2027: 'Proceso Electoral 2026-2027' };

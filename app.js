@@ -1,4 +1,4 @@
-import { html, raw, render, $, toast, num, sec4, ROL_TXT, fecha, dialogo } from './ui.js';
+import { html, raw, render, $, toast, num, sec4, rolTxt, fecha, dialogo } from './ui.js';
 import { api, cargarToken, setToken, getToken, configurado } from './api.js';
 import { kvGet, kvSet, pendientes, pendienteDel, borrarTodo } from './store.js';
 import { iniciarSync, sincronizar, alCambiar } from './sync.js';
@@ -73,7 +73,7 @@ function ayuda() {
       <li><b>Toque “Nuevo registro”.</b></li>
       <li><b>Tome foto del frente</b> de la INE y luego <b>del reverso</b>.</li>
       <li>El sistema llena los datos solo. <b>Revíselos</b> contra la credencial; lo más importante es la <b>clave de elector</b> y la <b>sección</b>.</li>
-      <li>Elija cómo ayudará (Firma, RC, RG, RP o Apoyo), anote el teléfono, <b>marque el permiso</b> y toque <b>Guardar</b>.</li>
+      <li>Elija cómo ayudará (Firma, RC, RG o Apoyo), anote el teléfono, <b>marque el permiso</b> y toque <b>Guardar</b>.</li>
     </ol>
     <div class="aviso info">Funciona <b>sin internet</b>. Lo que guarde se envía solo cuando haya señal. No cierre sesión si tiene registros “por enviar”.</div>
     <button class="btn bloque primario" data-cerrar>Entendido</button>`));
@@ -249,7 +249,7 @@ async function pintarPendientes() {
     <h2>Guardados en este celular</h2>
     ${problemas.length ? html`<div class="aviso mal">${problemas.length} registro(s) con problema. Corríjalos o bórrelos.</div>` : html`<p class="muted small">Se enviarán solos cuando haya internet.</p>`}
     <ul class="lista-reg">${lista.map((p) => html`<li>
-      <div class="crece"><b>${p.nombre || p.datos.clave}</b><br><span class="small muted">${p.datos.clave} · Secc. ${sec4(p.datos.seccion)} · ${ROL_TXT[p.datos.rol]}</span>
+      <div class="crece"><b>${p.nombre || p.datos.clave}</b><br><span class="small muted">${p.datos.clave} · Secc. ${sec4(p.datos.seccion)} · ${rolTxt(p.datos.rol)}</span>
       ${p.error ? html`<br><span class="small" style="color:var(--rojo)">${p.error}</span>` : ''}</div>
       ${p.estado === 'pendiente' ? html`<span class="etq ambar">Por enviar</span>`
         : html`<span class="fila" style="gap:6px">${p.estado === 'error' ? html`<button class="btn chico" data-corregir="${p.uuid}">Corregir</button>` : html`<span class="etq mal">Repetida</span>`}
@@ -275,7 +275,7 @@ async function cargarMios(soloLista = false) {
   const hist = (await kvGet('enviados')) || [];
   render(ul, hist.length ? html`${hist.slice(0, 30).map((x) => html`<li><div class="crece"><b>${x.nombre} ${x.paterno || ''}</b><br>
       <span class="small muted">${x.clave} · Secc. ${sec4(x.seccion)}${x.casilla ? ' ' + x.casilla : ''} · ${fecha(x.fecha)}</span></div>
-      <span class="etq ok">${ROL_TXT[x.rol]}${x.calidad ? ' ' + x.calidad[0].toUpperCase() : ''}</span></li>`)}`
+      <span class="etq ok">${rolTxt(x.rol)}${x.calidad ? ' ' + x.calidad[0].toUpperCase() : ''}</span></li>`)}`
     : html`<li class="muted">Aún no ha enviado registros desde este celular.</li>`);
   if (soloLista) return;
   try {
