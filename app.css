@@ -221,7 +221,7 @@ dialog .dlg-c { padding: 18px; max-height: 85vh; overflow: auto; }
 .kpis.tres .kpi { padding: 10px; }
 .kpis.tres .v { font-size: 1.6rem; }
 
-/* Cámara con recuadro verde para la INE */
+/* Cámara con recuadro para la INE (rojo/verde según la revisión en vivo) */
 .con-camara, .con-camara body { overflow: hidden; }
 .camara { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1000; background: #000; color: #fff; display: flex; flex-direction: column; }
 .camara video { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
@@ -246,6 +246,17 @@ dialog .dlg-c { padding: 18px; max-height: 85vh; overflow: auto; }
 .cam-disparo { width: 76px; height: 76px; border-radius: 50%; border: 5px solid #fff; background: #22c55e; cursor: pointer; }
 .cam-disparo:disabled { background: #6b6b6b; }
 .cam-disparo:active { transform: scale(.94); }
+/* Revisión en vivo: rojo = todavía no; verde = ya se puede tomar */
+/* Alto fijo del texto de ayuda: si cambia de largo, el recuadro no se mueve */
+.cam-ayuda { min-height: calc(2.7em + 12px); width: min(22rem, 92vw); box-sizing: border-box; display: flex; align-items: center; justify-content: center; line-height: 1.3; }
+.cam-marco, .cam-marco i, .cam-disparo, .cam-ayuda { transition: border-color .15s, background-color .15s; }
+.camara.no-lista .cam-marco, .camara.no-lista .cam-marco i { border-color: #ef4444; }
+.camara.no-lista .cam-ayuda { background: rgba(185, 28, 28, .85); }
+.camara.no-lista .cam-disparo:not(:disabled) { background: #ef4444; }
+.camara.lista .cam-marco, .camara.lista .cam-marco i { border-color: #22c55e; }
+.camara.lista .cam-marco { box-shadow: 0 0 0 100vmax rgba(0,0,0,.55), 0 0 0 6px rgba(34, 197, 94, .45); }
+.camara.lista .cam-ayuda { background: rgba(21, 128, 61, .9); }
+.camara.lista .cam-disparo:not(:disabled) { background: #22c55e; }
 .camara.flash::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: #fff; opacity: .7; animation: cam-flash .3s forwards; pointer-events: none; z-index: 3; }
 @keyframes cam-flash { to { opacity: 0; } }
 .foto-zona small { font-weight: 500; }

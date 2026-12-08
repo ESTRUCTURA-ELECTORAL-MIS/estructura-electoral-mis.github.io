@@ -66,7 +66,7 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
         e.preventDefault();
         const f = await abrirCamara({
           titulo: esFrente ? 'FRENTE de la INE' : 'REVERSO de la INE',
-          ayuda: 'Acomode la credencial dentro del recuadro verde, sin reflejos',
+          ayuda: 'Acomode la credencial dentro del recuadro; se pone verde cuando ya está bien',
           alNormal: () => input.click(),
         });
         if (f) usarFoto(f);

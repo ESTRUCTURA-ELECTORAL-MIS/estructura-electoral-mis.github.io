@@ -9,6 +9,138 @@ const ladoMayor = async (blob) => {
   try { const b = await createImageBitmap(blob); const m = Math.max(b.width, b.height); b.close && b.close(); return m; } catch { return 0; }
 };
 
+// ---------------------------------------------------------------------------------------------
+// Revisión en vivo: ¿la credencial está bien acomodada, enfocada, con luz y sin reflejo?
+// No lee los datos (eso lo hace Google después); revisa que la foto vaya a salir como para leerse bien.
+const LADO_ENVIO = 2000; // la foto se manda con su lado mayor a 2000 px: la nitidez se mide a ese tamaño
+const UMBRAL_NITIDEZ = 16; // calibrado con fotos de prueba: nítida ≈ 80, poco borrosa ≈ 23 (se lee), borrosa ≈ 9 (no)
+
+const gris = (d, n) => { const g = new Float32Array(n); for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = d[j] * 0.299 + d[j + 1] * 0.587 + d[j + 2] * 0.114; return g; };
+
+// Bordes de la credencial cerca de cada lado del recuadro. m = recuadro dentro de la imagen (x, y, w, h)
+function ladosEncontrados(g, w, h, m) {
+  const banda = (lado) => {
+    const vertical = lado === 'arriba' || lado === 'abajo';
+    const largo = vertical ? m.w : m.h, ancho = Math.max(4, Math.round((vertical ? m.h : m.w) * 0.13));
+    const linea = lado === 'arriba' ? m.y : lado === 'abajo' ? m.y + m.h : lado === 'izq' ? m.x : m.x + m.w;
+    // Mapa de "orilla" (cambio de claro a oscuro) en la franja alrededor del lado del recuadro
+    const ts = [];
+    for (let t = Math.round(largo * 0.12); t < largo * 0.88; t += 3) ts.push(t);
+    const N = 2 * ancho + 1, G = new Uint8Array(ts.length * N);
+    ts.forEach((t, i) => {
+      for (let k = -ancho; k <= ancho; k++) {
+        const p = Math.round(linea + k);
+        const x = vertical ? Math.round(m.x + t) : p, y = vertical ? p : Math.round(m.y + t);
+        if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) continue;
+        const gr = vertical ? Math.abs(g[(y + 2) * w + x] - g[(y - 2) * w + x]) : Math.abs(g[y * w + x + 2] - g[y * w + x - 2]);
+        if (gr > 14) G[i * N + k + ancho] = 1;
+      }
+    });
+    if (!ts.length) return 0;
+    // La orilla de la credencial es una línea recta y continua (se permite poco giro, hasta ~7°).
+    // Las letras cerca de la orilla tienen huecos, por eso ganan las líneas continuas.
+    const medio = (ts[0] + ts[ts.length - 1]) / 2;
+    let mejor = 0;
+    for (let pend = -0.12; pend <= 0.1201; pend += 0.03) {
+      for (let k0 = -ancho; k0 <= ancho; k0++) {
+        let n = 0;
+        for (let i = 0; i < ts.length; i++) {
+          const k = Math.round(k0 + pend * (ts[i] - medio)) + ancho;
+          if ((k >= 0 && k < N && G[i * N + k]) || (k > 0 && k - 1 < N && G[i * N + k - 1]) || (k + 1 >= 0 && k + 1 < N && G[i * N + k + 1])) n++;
+        }
+        if (n > mejor) mejor = n;
+      }
+    }
+    return mejor / ts.length;
+  };
+  return ['arriba', 'abajo', 'izq', 'der'].map(banda);
+}
+
+// Luz, contraste y reflejo dentro del recuadro (en la imagen chica). m = recuadro dentro de la imagen
+function luzYReflejo(g, w, m) {
+  const x0 = Math.round(m.x + m.w * 0.06), x1 = Math.round(m.x + m.w * 0.94), y0 = Math.round(m.y + m.h * 0.08), y1 = Math.round(m.y + m.h * 0.92);
+  let suma = 0, suma2 = 0, n = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const v = g[y * w + x]; suma += v; suma2 += v * v; n++; }
+  // Reflejo = manchas blancas grandes (bloques casi todos "quemados"); las letras o partes claras de la credencial no cuentan
+  const B = 6; let bloques = 0, quemados = 0;
+  for (let by = y0; by + B <= y1; by += B) for (let bx = x0; bx + B <= x1; bx += B) {
+    let q = 0;
+    for (let y = by; y < by + B; y++) for (let x = bx; x < bx + B; x++) if (g[y * w + x] >= 248) q++;
+    bloques++; if (q >= B * B * 0.85) quemados++;
+  }
+  const media = n ? suma / n : 0;
+  return { media, desv: n ? Math.sqrt(Math.max(0, suma2 / n - media * media)) : 0, reflejo: bloques ? quemados / bloques : 0 };
+}
+// Nitidez: qué tan marcadas están las orillas de letras y figuras (solo donde hay orillas; no depende de cuánto texto haya)
+function nitidezDe(g, w, h, acum) {
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x, v = g[i];
+    acum.n++;
+    const gr = Math.abs(g[i + 1] - g[i - 1]) + Math.abs(g[i + w] - g[i - w]);
+    if (gr > 30) { acum.lap += Math.abs(4 * v - g[i - 1] - g[i + 1] - g[i - w] - g[i + w]); acum.orillas++; }
+  }
+}
+
+// Decide el estado: { ok, motivo }
+export function evaluarCuadro(lados, centro, movimiento) {
+  if (centro.media < 45) return { ok: false, motivo: 'Falta luz: busque un lugar más iluminado' };
+  if (centro.desv < 12) return { ok: false, motivo: 'Ponga la credencial dentro del recuadro' };
+  // Al menos 3 orillas claras y la cuarta algo visible (a veces una orilla se confunde con el fondo)
+  const bien = lados.filter((x) => x >= 0.6).length, minimo = Math.min(...lados);
+  if (bien < 3 || minimo < 0.3) return { ok: false, motivo: bien >= 2 ? 'Acomode la credencial justo a las orillas del recuadro' : 'Ponga la credencial dentro del recuadro, llenándolo' };
+  if (movimiento > 10) return { ok: false, motivo: 'Sostenga quieto el celular' };
+  if (centro.reflejo > 0.05) return { ok: false, motivo: 'Hay reflejo: incline un poco la credencial' };
+  if (centro.nitidez < UMBRAL_NITIDEZ) return { ok: false, motivo: 'Está borrosa: sostenga quieto, enfocando…' };
+  return { ok: true, motivo: '¡Bien! Ya puede tomar la foto' };
+}
+
+// Analiza el cuadro actual del video. marcoEl = recuadro en pantalla. Devuelve { ok, motivo } o null si aún no hay imagen
+export function crearRevisor(video, marcoEl) {
+  const c1 = document.createElement('canvas'), c2 = document.createElement('canvas');
+  const x1 = c1.getContext('2d', { willReadFrequently: true }), x2 = c2.getContext('2d', { willReadFrequently: true });
+  let previo = null;
+  return () => {
+    const iw = video.videoWidth, ih = video.videoHeight;
+    if (!iw || !ih || video.readyState < 2) return null;
+    const vr = video.getBoundingClientRect(), mr = marcoEl.getBoundingClientRect();
+    // object-fit: cover → de pantalla a pixeles del video
+    const esc = Math.max(vr.width / iw, vr.height / ih), ox = (vr.width - iw * esc) / 2, oy = (vr.height - ih * esc) / 2;
+    const mx = (mr.left - vr.left - ox) / esc, my = (mr.top - vr.top - oy) / esc, mw = mr.width / esc, mh = mr.height / esc;
+    if (!(mw > 20 && mh > 20)) return null;
+    // 1) Recuadro y alrededor, chico (para buscar las orillas de la credencial)
+    const pad = 0.2, sx = Math.max(0, mx - mw * pad), sy = Math.max(0, my - mh * pad);
+    const sw = Math.min(iw - sx, mw * (1 + 2 * pad)), sh = Math.min(ih - sy, mh * (1 + 2 * pad));
+    const W = 320, H = Math.max(40, Math.round(W * sh / sw)), k = W / sw;
+    c1.width = W; c1.height = H; x1.drawImage(video, sx, sy, sw, sh, 0, 0, W, H);
+    const g1 = gris(x1.getImageData(0, 0, W, H).data, W * H);
+    const lados = ladosEncontrados(g1, W, H, { x: (mx - sx) * k, y: (my - sy) * k, w: mw * k, h: mh * k });
+    let movimiento = 0;
+    if (previo && previo.length === g1.length) { let s = 0; for (let i = 0; i < g1.length; i += 7) s += Math.abs(g1[i] - previo[i]); movimiento = s / (g1.length / 7); }
+    previo = g1;
+    const centro = luzYReflejo(g1, W, { x: (mx - sx) * k, y: (my - sy) * k, w: mw * k, h: mh * k });
+    // 2) Nitidez al tamaño en que se envía la foto, en 6 pedacitos repartidos por la credencial (rápido aun en celulares sencillos)
+    const ke = Math.min(1, LADO_ENVIO / Math.max(iw, ih));
+    const TW = 128, TH = 80, tw = TW / ke, th = TH / ke;
+    // Los 6 pedacitos en un solo lienzo (una sola lectura de pixeles)
+    const zonas = [[0.2, 0.3], [0.5, 0.3], [0.8, 0.3], [0.2, 0.72], [0.5, 0.72], [0.8, 0.72]];
+    if (c2.width !== TW * 3) { c2.width = TW * 3; c2.height = TH * 2; }
+    zonas.forEach(([fx, fy], j) => {
+      const px = Math.max(0, Math.min(iw - tw, mx + mw * fx - tw / 2)), py = Math.max(0, Math.min(ih - th, my + mh * fy - th / 2));
+      x2.drawImage(video, px, py, Math.min(tw, iw), Math.min(th, ih), (j % 3) * TW, Math.floor(j / 3) * TH, TW, TH);
+    });
+    const gt = gris(x2.getImageData(0, 0, TW * 3, TH * 2).data, TW * 3 * TH * 2), acum = { lap: 0, orillas: 0, n: 0 };
+    for (let j = 0; j < 6; j++) {
+      const sub = new Float32Array(TW * TH), ox2 = (j % 3) * TW, oy2 = Math.floor(j / 3) * TH;
+      for (let y = 0; y < TH; y++) sub.set(gt.subarray((oy2 + y) * TW * 3 + ox2, (oy2 + y) * TW * 3 + ox2 + TW), y * TW);
+      nitidezDe(sub, TW, TH, acum);
+    }
+    centro.nitidez = acum.orillas > acum.n * 0.004 ? acum.lap / acum.orillas : 0;
+    const r = evaluarCuadro(lados, centro, movimiento);
+    r.detalle = { lados: lados.map((x) => Math.round(x * 100) / 100), ...centro, movimiento };
+    return r;
+  };
+}
+
 // Abre la cámara. Resuelve con un Blob (la foto) o null si cancela. alNormal() se llama en el mismo toque
 // (así el iPhone deja abrir la cámara normal).
 export function abrirCamara({ titulo, ayuda, alNormal }) {
@@ -20,7 +152,7 @@ export function abrirCamara({ titulo, ayuda, alNormal }) {
       <div class="cam-guia">
         <p class="cam-titulo"></p>
         <div class="cam-marco"><i></i><i></i><i></i><i></i></div>
-        <p class="cam-ayuda"></p>
+        <p class="cam-ayuda" aria-live="polite"></p>
       </div>
       <p class="cam-aviso" hidden></p>
       <div class="cam-barra">
@@ -37,7 +169,35 @@ export function abrirCamara({ titulo, ayuda, alNormal }) {
     const aviso = cap.querySelector('.cam-aviso');
     let stream = null, terminado = false, tomando = false;
 
-    const apagar = () => { if (stream) stream.getTracks().forEach((t) => t.stop()); stream = null; video.srcObject = null; };
+    // Revisión en vivo: recuadro rojo mientras no está lista, verde cuando ya se puede tomar
+    const ayudaEl = cap.querySelector('.cam-ayuda');
+    const revisar = crearRevisor(video, cap.querySelector('.cam-marco'));
+    let reloj = null, buenos = 0, malos = 0, verde = false;
+    const pintar = (ok, motivo) => {
+      if (ok !== verde && ok && navigator.vibrate) { try { navigator.vibrate(40); } catch { /* */ } }
+      verde = ok;
+      cap.classList.toggle('lista', ok); cap.classList.toggle('no-lista', !ok);
+      if (motivo) ayudaEl.textContent = motivo;
+    };
+    const paso = () => {
+      if (terminado || !stream || tomando) return;
+      let r = null;
+      const t0 = performance.now();
+      try { r = revisar(); } catch { r = null; }
+      if (r) {
+        cap.dataset.revision = JSON.stringify({ ...r.detalle, ms: Math.round(performance.now() - t0) });
+        // Dos revisiones seguidas para cambiar de color (que no parpadee)
+        if (r.ok) { buenos++; malos = 0; } else { malos++; buenos = 0; }
+        if (r.ok && buenos >= 2) pintar(true, r.motivo);
+        else if (!r.ok && (malos >= 2 || !verde)) pintar(false, r.motivo);
+      }
+    };
+    // Ritmo: cada ~0.2 s; si el celular es lento, se espera más (que la cámara no se alente)
+    const ciclo = () => { const t0 = performance.now(); paso(); const dur = performance.now() - t0; if (reloj) reloj = setTimeout(ciclo, Math.max(180, dur * 4)); };
+    const prenderRevision = () => { if (!reloj) reloj = setTimeout(ciclo, 180); };
+    const apagarRevision = () => { if (reloj) clearTimeout(reloj); reloj = null; };
+    pintar(false, ayuda);
+    const apagar = () => { apagarRevision(); if (stream) stream.getTracks().forEach((t) => t.stop()); stream = null; video.srcObject = null; };
     const cerrar = (valor) => {
       if (terminado) return;
       terminado = true;
@@ -87,6 +247,7 @@ export function abrirCamara({ titulo, ayuda, alNormal }) {
           mostrarAviso('Aquí su celular toma fotos con poca resolución. Use “Cámara normal” para que se lean bien los datos.');
         }
         disparo.disabled = false;
+        prenderRevision();
       } catch (e) {
         if (terminado || mio !== intento) return;
         const negado = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
