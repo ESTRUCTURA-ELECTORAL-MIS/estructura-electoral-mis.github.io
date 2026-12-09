@@ -326,3 +326,24 @@ dialog .dlg-c { padding: 20px; max-height: 88vh; overflow: auto; }
   dialog { width: min(620px, calc(100% - 40px)); }
 }
 @media (min-width: 1400px) { .rejilla { grid-template-columns: repeat(4, 1fr); } }
+
+/* ---------- Quién realizó / Gestores ---------- */
+.quien-fijo { background: var(--info-c); color: var(--info); border-radius: 14px; padding: 12px 14px; margin-bottom: 14px; font-weight: 600; }
+.item .meta.quien { color: var(--magenta); font-weight: 700; }
+.hero-chico { display: block; }
+.hero-chico p { max-width: 640px; }
+.item.gestor { align-items: flex-start; padding: 14px; }
+.item.gestor .cuerpo b { white-space: normal; }
+.item.gestor.inactivo { opacity: .6; }
+.avatar { width: 54px; height: 54px; border-radius: 18px; background: var(--grad); color: #fff; display: grid; place-items: center; font-weight: 850; font-size: 1.15rem; flex: none; }
+.acciones-g { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.credencial { display: grid; gap: 8px; background: var(--card-2); border: 2px dashed var(--oro); border-radius: 18px; padding: 14px; margin-bottom: 12px; }
+.credencial small { display: block; color: var(--texto-2); font-weight: 700; font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; }
+.credencial b { font-size: 1.35rem; font-family: ui-monospace, Menlo, Consolas, monospace; letter-spacing: .03em; user-select: all; }
+@media (min-width: 960px) {
+  .hero-chico .btn.nueva { width: auto; padding: 0 28px; margin-top: 6px; }
+  .item.gestor { flex-direction: row; }
+}
+.item.gestor .meta { white-space: normal; }
+@media (min-width: 960px) { .rejilla.lista-gestores { grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); } }
+.item .meta, .item .cat { display: block; }

@@ -1,6 +1,6 @@
 // Service worker de Gestiones: permite abrir la app y registrar sin internet.
 // Los datos no se guardan aquí (van al servidor o a la memoria del celular).
-const VERSION = 'g2';
+const VERSION = 'g3';
 const SHELL = `gestiones-${VERSION}`;
 const ARCHIVOS = [
   './', 'index.html', 'gestiones.css', 'app.js', 'datos.js', 'fotos.js', 'manifest.webmanifest',

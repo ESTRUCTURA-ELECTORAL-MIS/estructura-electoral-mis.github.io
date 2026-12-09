@@ -91,7 +91,7 @@ const COMUNES = ['password', 'contrasena', 'contraseña', 'qwerty', 'sombrero', 
   'clave', 'estructura', 'electoral', 'independiente', 'candidato', 'eleccion', 'iloveyou', 'abc123', 'teamo'];
 function passDebil(pass, usuario, rol) {
   const p = String(pass || ''), b = norm(p).toLowerCase().replace(/[^a-z0-9]/g, '');
-  const min = rol && rol !== 'capturador' ? 10 : 8;
+  const min = rol && rol !== 'capturador' && rol !== 'gestor' ? 10 : 8;
   if (p.length < min) return `La contraseña debe tener al menos ${min} caracteres`;
   if (/^(.)\1+$/.test(p) || /^(..)\1+$/.test(p)) return 'La contraseña es muy fácil de adivinar';
   const sec = '01234567890123456789 abcdefghijklmnopqrstuvwxyz qwertyuiopasdfghjklzxcvbnm';
@@ -236,6 +236,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       if (u.debe_cambiar) throw fallo(403, 'Debe cambiar su contraseña', 'PASSWORD');
     }
     if (fn.roles && !fn.roles.includes(u.rol)) throw fallo(403, 'No tiene permiso');
+    // Los gestores solo usan la app de Gestiones
+    if (u.rol === 'gestor' && !fn.gestor && !['me', 'compromiso', 'password'].includes(a)) throw fallo(403, 'Su usuario es solo para la app de Gestiones', 'SOLO_GESTIONES');
     return fn.f(u, d);
   }
 
@@ -308,7 +310,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (!u || !u.activo || u.tv !== d.tv) throw fallo(401, 'Sesión no válida. Vuelva a entrar.');
     return u;
   }
-  tokenPara(u) { return this.firmar({ uid: u.id, tv: u.tv, exp: Date.now() + (u.rol === 'capturador' ? DIAS_SESION : DIAS_SESION_JEFES) * 86400000 }); }
+  tokenPara(u) { return this.firmar({ uid: u.id, tv: u.tv, exp: Date.now() + (u.rol === 'capturador' || u.rol === 'gestor' ? DIAS_SESION : DIAS_SESION_JEFES) * 86400000 }); }
   usuario(id) {
     const r = this.uno('SELECT * FROM usuarios WHERE id = ?', Number(id));
     return r ? this.normUsuario(r) : null;
@@ -1046,7 +1048,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   }
   listaUsuarios(u) {
     const fed = this.federalesDeUsuarios();
-    return { lista: this.q('SELECT * FROM usuarios ORDER BY rol, distrito, nombre').map((x) => this.normUsuario(x)).filter((x) => {
+    return { lista: this.q("SELECT * FROM usuarios WHERE rol <> 'gestor' ORDER BY rol, distrito, nombre").map((x) => this.normUsuario(x)).filter((x) => {
       if (u.rol === 'admin') return true;
       if (u.rol === 'estatal') return x.rol === 'capturador';
       if (u.rol === 'municipal') return x.rol === 'capturador' && x.municipio === u.municipio;
@@ -1128,6 +1130,24 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     this.run('UPDATE usuarios SET hash = ?, sal = ?, debe_cambiar = 1, tv = tv + 1 WHERE id = ?', await hashPass(pass, sal), sal, ex.id);
     this.bitacora(u, 'reset_password', ex.usuario);
     return { username: ex.usuario, password: pass };
+  }
+
+  // Usuarios gestores (app de Gestiones): solo entran a esa app. Contraseña temporal que deben cambiar al entrar.
+  async crearUsuarioGestor(u, d) {
+    const usuario = String(d.username || '').trim().toLowerCase();
+    if (!/^[a-z0-9._-]{3,40}$/.test(usuario)) throw fallo(400, `Usuario inválido "${usuario}" (solo letras, números, punto o guion; mínimo 3)`);
+    if (this.uno('SELECT 1 x FROM usuarios WHERE usuario = ?', usuario)) throw fallo(409, `El usuario "${usuario}" ya existe; elija otro`);
+    const pass = passAleatoria(), sal = crypto.randomUUID();
+    this.run(`INSERT INTO usuarios (usuario, hash, sal, nombre, telefono, rol, distrito, municipio, secciones, distrito_federal, creado) VALUES (?,?,?,?,?,'gestor',NULL,?,'',NULL,?)`,
+      usuario, await hashPass(pass, sal), sal, limpio(d.nombre, 100), soloTel(d.telefono), d.municipio || '', ahora());
+    this.bitacora(u, 'crear_gestor', usuario);
+    return { username: usuario, password: pass, status: 201 };
+  }
+  async resetUsuarioGestor(u, x) {
+    const pass = passAleatoria(), sal = crypto.randomUUID();
+    this.run('UPDATE usuarios SET hash = ?, sal = ?, debe_cambiar = 1, tv = tv + 1, activo = 1 WHERE id = ?', await hashPass(pass, sal), sal, x.id);
+    this.bitacora(u, 'reset_password_gestor', x.usuario);
+    return { username: x.usuario, password: pass };
   }
 
   // ------------------------------------------------------------------ Google (expedientes y copia en la Hoja), en segundo plano

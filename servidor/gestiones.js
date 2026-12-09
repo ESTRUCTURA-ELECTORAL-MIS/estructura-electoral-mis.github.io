@@ -47,10 +47,17 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
 `);
     const cols = this.sql.exec('PRAGMA table_info(gestiones)').toArray().map((c) => c.name);
     if (!cols.includes('subtipo')) this.sql.exec("ALTER TABLE gestiones ADD COLUMN subtipo TEXT DEFAULT ''; ALTER TABLE gestiones ADD COLUMN cantidad INTEGER DEFAULT 0;");
+    // Quién realizó la gestión (puede ser distinto de quien la capturó). Las ya registradas quedan a nombre de quien las capturó.
+    if (!cols.includes('gestor_id')) {
+      this.sql.exec(`ALTER TABLE gestiones ADD COLUMN gestor_id INTEGER; ALTER TABLE gestiones ADD COLUMN gestor TEXT DEFAULT '';
+        UPDATE gestiones SET gestor_id = capturador_id, gestor = COALESCE((SELECT COALESCE(NULLIF(u.nombre, ''), u.usuario) FROM usuarios u WHERE u.id = gestiones.capturador_id), capturador);
+        CREATE INDEX IF NOT EXISTS ix_ges_gestor ON gestiones(gestor_id, id);`);
+    }
   },
 
   accionesGestiones() {
-    return {
+    const ADMIN_G = ['admin', 'estatal', 'municipal'];
+    const acciones = {
       gInicio: { f: (u) => this.gInicio(u) },
       gGuardar: { f: (u, d) => this.gGuardar(u, d) },
       gArchivo: { f: (u, d) => this.gArchivo(u, d) },
@@ -63,21 +70,91 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
       gBorrarArchivo: { f: (u, d) => this.gBorrarArchivo(u, d) },
       gResumen: { f: (u, d) => this.gResumen(u, d) },
       gExportar: { f: (u, d) => this.gExportar(u, d) },
+      gPersonas: { f: (u) => this.gPersonas(u) },
+      // Usuarios gestores (solo entran a esta app)
+      gGestores: { roles: ADMIN_G, f: (u) => this.gGestores(u) },
+      gCrearGestor: { roles: ADMIN_G, f: (u, d) => this.gCrearGestor(u, d) },
+      gEditarGestor: { roles: ADMIN_G, f: (u, d) => this.gEditarGestor(u, d) },
+      gResetGestor: { roles: ADMIN_G, f: (u, d) => this.gResetGestor(u, d) },
     };
+    for (const [k, v] of Object.entries(acciones)) if (!k.endsWith('Gestor') && k !== 'gGestores') v.gestor = true;
+    return acciones;
+  },
+  gPuedeElegir(u) { return JEFES.includes(u.rol); },
+  nombreDe(x) { return (x && (x.nombre || x.usuario)) || ''; },
+
+  // Personas a quienes se puede atribuir una gestión: el propio usuario y, para responsables, los gestores y jefes de su zona
+  gPersonas(u) {
+    if (!this.gPuedeElegir(u)) return { lista: [{ id: u.id, nombre: this.nombreDe(u), usuario: u.usuario, rol: u.rol }] };
+    const filas = this.q(`SELECT id, usuario, nombre, rol, municipio, distrito, distrito_federal FROM usuarios WHERE activo = 1 AND rol IN ('gestor','admin','estatal','municipal','distrito','federal') ORDER BY nombre, usuario`)
+      .filter((x) => x.id === u.id || u.rol === 'admin' || u.rol === 'estatal' || (x.rol === 'gestor' && (!x.municipio || this.gGestorEnZona(u, x))));
+    return { lista: filas.map((x) => ({ id: x.id, nombre: this.nombreDe(x), usuario: x.usuario, rol: x.rol })) };
+  },
+  gGestorEnZona(u, x) {
+    if (u.rol === 'admin' || u.rol === 'estatal') return true;
+    if (u.rol === 'municipal') return x.municipio === u.municipio;
+    if (u.rol === 'distrito') return !!this.uno('SELECT 1 x FROM secciones WHERE municipio = ? AND distrito = ? LIMIT 1', x.municipio, u.distrito);
+    if (u.rol === 'federal') return !!this.uno('SELECT 1 x FROM secciones WHERE municipio = ? AND distrito_federal = ? LIMIT 1', x.municipio, u.distrito_federal);
+    return false;
+  },
+  // Quién realizó: el usuario mismo, o (si es responsable) la persona que eligió
+  gQuien(u, d, previo) {
+    const id = parseInt(d.gestor_id, 10);
+    if (previo && (!id || id === (previo.gestor_id || previo.capturador_id))) return { id: previo.gestor_id || previo.capturador_id, nombre: previo.gestor || previo.capturador };
+    if (!id || id === u.id || !this.gPuedeElegir(u)) return { id: u.id, nombre: this.nombreDe(u) };
+    const x = this.uno('SELECT id, usuario, nombre, rol, municipio, activo FROM usuarios WHERE id = ?', id);
+    if (!x) throw fallo(400, 'La persona que realizó la gestión no existe');
+    if (!(this.gPersonas(u).lista.some((p) => p.id === x.id))) throw fallo(403, 'No puede atribuir gestiones a esa persona');
+    return { id: x.id, nombre: this.nombreDe(x) };
+  },
+
+  // ---------- Usuarios gestores ----------
+  gGestorVisible(u, x) { return x && x.rol === 'gestor' && (u.rol !== 'municipal' || x.municipio === u.municipio); },
+  gGestores(u) {
+    const filas = this.q(`SELECT u.id, u.usuario, u.nombre, u.telefono, u.municipio, u.activo, u.ultimo_acceso, u.creado,
+      (SELECT COUNT(*) FROM gestiones g WHERE g.gestor_id = u.id) gestiones, (SELECT MAX(fecha) FROM gestiones g WHERE g.gestor_id = u.id) ultima
+      FROM usuarios u WHERE u.rol = 'gestor' ${u.rol === 'municipal' ? 'AND u.municipio = ?' : ''} ORDER BY u.activo DESC, u.nombre`, ...(u.rol === 'municipal' ? [u.municipio] : []));
+    return { lista: filas.map((x) => ({ ...x, activo: Number(x.activo) === 1 })) };
+  },
+  async gCrearGestor(u, d) {
+    const nombre = linea(d.nombre, 100);
+    if (nombre.length < 3) throw fallo(400, 'Escriba el nombre completo del gestor');
+    const municipio = u.rol === 'municipal' ? u.municipio : norm(linea(d.municipio, 80));
+    if (municipio && !this.uno('SELECT 1 x FROM secciones WHERE municipio = ? LIMIT 1', municipio)) throw fallo(400, 'Elija un municipio de la lista');
+    return this.crearUsuarioGestor(u, { ...d, nombre, municipio });
+  },
+  gEditarGestor(u, d) {
+    const x = this.uno('SELECT * FROM usuarios WHERE id = ?', Number(d.id) || 0);
+    if (!this.gGestorVisible(u, x)) throw fallo(404, 'No se encontró el gestor');
+    const nombre = d.nombre !== undefined ? linea(d.nombre, 100) : x.nombre;
+    if (nombre.length < 3) throw fallo(400, 'Escriba el nombre completo');
+    const municipio = u.rol === 'municipal' ? u.municipio : d.municipio !== undefined ? norm(linea(d.municipio, 80)) : x.municipio;
+    if (municipio && !this.uno('SELECT 1 x FROM secciones WHERE municipio = ? LIMIT 1', municipio)) throw fallo(400, 'Elija un municipio de la lista');
+    const activo = d.activo === undefined ? Number(x.activo) : (d.activo ? 1 : 0);
+    this.run('UPDATE usuarios SET nombre = ?, telefono = ?, municipio = ?, activo = ?, tv = tv + ? WHERE id = ?', nombre,
+      d.telefono !== undefined ? soloTel(d.telefono) : x.telefono, municipio || '', activo, !activo && Number(x.activo) ? 1 : 0, x.id);
+    if (nombre !== x.nombre) this.run('UPDATE gestiones SET gestor = ? WHERE gestor_id = ?', nombre, x.id);
+    this.bitacora(u, 'editar_gestor', x.usuario + (activo ? '' : ' (desactivado)'));
+    return {};
+  },
+  async gResetGestor(u, d) {
+    const x = this.uno('SELECT * FROM usuarios WHERE id = ?', Number(d.id) || 0);
+    if (!this.gGestorVisible(u, x)) throw fallo(404, 'No se encontró el gestor');
+    return this.resetUsuarioGestor(u, x);
   },
 
   // Quién ve qué: admin y coordinador estatal, todo; responsables, su zona y lo suyo; los demás, solo lo que ellos registraron
   gAlcance(u, a = '') {
     if (u.rol === 'admin' || u.rol === 'estatal') return { w: '1=1', p: [] };
-    const mio = `${a}capturador_id = ?`;
-    if (u.rol === 'distrito' && u.distrito != null) return { w: `(${a}distrito = ? OR ${mio})`, p: [u.distrito, u.id] };
-    if (u.rol === 'federal' && u.distrito_federal) return { w: `(${a}distrito_federal = ? OR ${mio})`, p: [u.distrito_federal, u.id] };
-    if (u.rol === 'municipal' && u.municipio) return { w: `(${a}municipio = ? OR ${mio})`, p: [u.municipio, u.id] };
-    return { w: mio, p: [u.id] };
+    const mio = `${a}capturador_id = ? OR ${a}gestor_id = ?`;
+    if (u.rol === 'distrito' && u.distrito != null) return { w: `(${a}distrito = ? OR ${mio})`, p: [u.distrito, u.id, u.id] };
+    if (u.rol === 'federal' && u.distrito_federal) return { w: `(${a}distrito_federal = ? OR ${mio})`, p: [u.distrito_federal, u.id, u.id] };
+    if (u.rol === 'municipal' && u.municipio) return { w: `(${a}municipio = ? OR ${mio})`, p: [u.municipio, u.id, u.id] };
+    return { w: `(${mio})`, p: [u.id, u.id] };
   },
   gVisible(u, g) {
     if (!g) return false;
-    if (u.rol === 'admin' || u.rol === 'estatal' || g.capturador_id === u.id) return true;
+    if (u.rol === 'admin' || u.rol === 'estatal' || g.capturador_id === u.id || g.gestor_id === u.id) return true;
     if (u.rol === 'distrito') return u.distrito != null && Number(g.distrito) === Number(u.distrito);
     if (u.rol === 'federal') return !!u.distrito_federal && Number(g.distrito_federal) === Number(u.distrito_federal);
     if (u.rol === 'municipal') return !!u.municipio && g.municipio === u.municipio;
@@ -135,9 +212,10 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
     const ya = this.gPorUuid(uuid);
     if (ya) return { id: ya.id, ya: true };
     const x = this.gDatos(d);
-    this.run(`INSERT INTO gestiones (uuid, titulo, tipo, subtipo, cantidad, estado, fecha, solicitante, telefono, municipio, localidad, seccion, distrito, distrito_federal, dependencia,
-      descripcion, beneficiados, lat, lng, capturador_id, capturador, creado) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      uuid, x.titulo, x.tipo, x.subtipo, x.cantidad, x.estado, x.fecha, x.solicitante, x.telefono, x.municipio, x.localidad, x.seccion, x.distrito, x.distrito_federal, x.dependencia,
+    const quien = this.gQuien(u, d);
+    this.run(`INSERT INTO gestiones (gestor_id, gestor, uuid, titulo, tipo, subtipo, cantidad, estado, fecha, solicitante, telefono, municipio, localidad, seccion, distrito, distrito_federal, dependencia,
+      descripcion, beneficiados, lat, lng, capturador_id, capturador, creado) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      quien.id, quien.nombre, uuid, x.titulo, x.tipo, x.subtipo, x.cantidad, x.estado, x.fecha, x.solicitante, x.telefono, x.municipio, x.localidad, x.seccion, x.distrito, x.distrito_federal, x.dependencia,
       x.descripcion, x.beneficiados, x.lat, x.lng, u.id, u.usuario, ahora());
     const g = this.gPorUuid(uuid);
     this.bitacora(u, 'gestion_nueva', `#${g.id} ${x.titulo}`);
@@ -149,9 +227,10 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
     if (!g || !this.gVisible(u, g)) throw fallo(404, 'No se encontró la gestión');
     if (!this.gPuedeEditar(u, g)) throw fallo(403, 'Solo quien la registró o su responsable puede cambiarla');
     const x = this.gDatos(d, g);
-    this.run(`UPDATE gestiones SET titulo=?, tipo=?, subtipo=?, cantidad=?, estado=?, fecha=?, solicitante=?, telefono=?, municipio=?, localidad=?, seccion=?, distrito=?, distrito_federal=?,
+    const quien = this.gQuien(u, d, g);
+    this.run(`UPDATE gestiones SET gestor_id=?, gestor=?, titulo=?, tipo=?, subtipo=?, cantidad=?, estado=?, fecha=?, solicitante=?, telefono=?, municipio=?, localidad=?, seccion=?, distrito=?, distrito_federal=?,
       dependencia=?, descripcion=?, beneficiados=?, lat=?, lng=?, actualizado=? WHERE id = ?`,
-      x.titulo, x.tipo, x.subtipo, x.cantidad, x.estado, x.fecha, x.solicitante, x.telefono, x.municipio, x.localidad, x.seccion, x.distrito, x.distrito_federal,
+      quien.id, quien.nombre, x.titulo, x.tipo, x.subtipo, x.cantidad, x.estado, x.fecha, x.solicitante, x.telefono, x.municipio, x.localidad, x.seccion, x.distrito, x.distrito_federal,
       x.dependencia, x.descripcion, x.beneficiados, x.lat, x.lng, ahora(), g.id);
     this.bitacora(u, 'gestion_editar', `#${g.id}`);
     return this.gDetalle(u, { id: g.id });
@@ -254,13 +333,14 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
   gPublica(g, u) {
     return { id: g.id, uuid: g.uuid, titulo: g.titulo, tipo: g.tipo, subtipo: g.subtipo || '', cantidad: g.cantidad || 0, estado: g.estado, fecha: g.fecha, solicitante: g.solicitante, telefono: g.telefono,
       municipio: g.municipio, localidad: g.localidad, seccion: g.seccion, distrito: g.distrito, dependencia: g.dependencia, descripcion: g.descripcion,
-      beneficiados: g.beneficiados, lat: g.lat, lng: g.lng, capturador: g.capturador, creado: g.creado, actualizado: g.actualizado, archivos: g.archivos, notas: g.notas,
-      mia: g.capturador_id === u.id, editable: this.gPuedeEditar(u, g), borrable: u.rol === 'admin' || g.capturador_id === u.id };
+      beneficiados: g.beneficiados, lat: g.lat, lng: g.lng, capturador: g.capturador, gestor_id: g.gestor_id || g.capturador_id, gestor: g.gestor || g.capturador, creado: g.creado, actualizado: g.actualizado, archivos: g.archivos, notas: g.notas,
+      mia: g.capturador_id === u.id || g.gestor_id === u.id, editable: this.gPuedeEditar(u, g), borrable: u.rol === 'admin' || g.capturador_id === u.id };
   },
   gFiltro(u, q) {
     const f = this.gAlcance(u, 'g.');
     const w = [f.w], p = [...f.p];
-    if (q.mias) { w.push('g.capturador_id = ?'); p.push(u.id); }
+    if (q.mias) { w.push('(g.capturador_id = ? OR g.gestor_id = ?)'); p.push(u.id, u.id); }
+    if (parseInt(q.gestor_id, 10) > 0) { w.push('g.gestor_id = ?'); p.push(parseInt(q.gestor_id, 10)); }
     if (ESTADOS.includes(q.estado)) { w.push('g.estado = ?'); p.push(q.estado); }
     if (TIPOS.includes(q.tipo)) { w.push('g.tipo = ?'); p.push(q.tipo); }
     if (q.municipio) { w.push('g.municipio = ?'); p.push(norm(q.municipio)); }
@@ -270,7 +350,7 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
     if (t) {
       const n = parseInt(t.replace(/^#/, ''), 10);
       if (/^#?\d+$/.test(t)) { w.push('(g.id = ? OR g.seccion = ? OR g.telefono LIKE ?)'); p.push(n, n, `%${t.replace(/\D/g, '')}%`); }
-      else { w.push("(g.titulo LIKE ? OR g.subtipo LIKE ? OR g.solicitante LIKE ? OR g.descripcion LIKE ? OR g.localidad LIKE ? OR g.dependencia LIKE ? OR g.municipio LIKE ? OR g.capturador LIKE ?)"); const l = `%${t}%`; p.push(l, l, l, l, l, l, norm(l), l); }
+      else { w.push("(g.titulo LIKE ? OR g.subtipo LIKE ? OR g.solicitante LIKE ? OR g.descripcion LIKE ? OR g.localidad LIKE ? OR g.dependencia LIKE ? OR g.municipio LIKE ? OR g.capturador LIKE ? OR g.gestor LIKE ?)"); const l = `%${t}%`; p.push(l, l, l, l, l, l, norm(l), l, l); }
     }
     return { w: w.join(' AND '), p };
   },
@@ -307,7 +387,7 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
       por_estado: cuenta('estado'), por_tipo: cuenta('tipo'), por_municipio: cuenta('municipio').slice(0, 60),
       por_concepto: this.q(`SELECT subtipo k, COUNT(*) n, COALESCE(SUM(cantidad),0) c FROM gestiones g WHERE ${f.w} AND subtipo <> '' GROUP BY subtipo ORDER BY n DESC LIMIT 30`, ...f.p),
       por_mes: this.q(`SELECT substr(fecha,1,7) k, COUNT(*) n FROM gestiones g WHERE ${f.w} GROUP BY k ORDER BY k DESC LIMIT 12`, ...f.p),
-      por_persona: JEFES.includes(u.rol) ? this.q(`SELECT capturador k, COUNT(*) n FROM gestiones g WHERE ${f.w} GROUP BY capturador ORDER BY n DESC LIMIT 50`, ...f.p) : [],
+      por_persona: JEFES.includes(u.rol) ? this.q(`SELECT COALESCE(NULLIF(gestor, ''), capturador) k, COUNT(*) n FROM gestiones g WHERE ${f.w} GROUP BY k ORDER BY n DESC LIMIT 50`, ...f.p) : [],
     };
   },
   gExportar(u, q) {
@@ -326,7 +406,7 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
     return {
       filas: filas.map((g) => [g.id, g.fecha, g.titulo, g.tipo, g.subtipo || '', g.cantidad || '', g.estado, g.solicitante, g.telefono, g.municipio, g.localidad, g.seccion || '', g.distrito || '',
         g.dependencia, g.descripcion, g.beneficiados || 0, (notas.get(g.id) || []).join('\n'), g.archivos || 0,
-        g.lat != null && g.lng != null ? `https://maps.google.com/?q=${g.lat},${g.lng}` : '', g.capturador, g.creado]),
+        g.lat != null && g.lng != null ? `https://maps.google.com/?q=${g.lat},${g.lng}` : '', g.gestor || g.capturador, g.capturador, g.creado]),
       sig: filas.length === 500 ? filas[filas.length - 1].id : 0,
     };
   },

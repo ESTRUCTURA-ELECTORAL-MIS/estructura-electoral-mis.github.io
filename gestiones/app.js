@@ -7,7 +7,7 @@ import { llamar, cargarToken, setToken, kvGet, kvSet, cola, colaDel, borrarTodo,
 import { prepararArchivo, tamTxt } from './fotos.js';
 
 const app = document.getElementById('app');
-const ctx = { user: null, municipios: [], filtro: { estado: '', tipo: '', q: '' } };
+const ctx = { user: null, municipios: [], personas: [], filtro: { estado: '', tipo: '', q: '', gestor_id: '', gestor: '' } };
 
 // [emoji, nombre, color, conceptos sugeridos]
 const TIPOS = {
@@ -38,6 +38,10 @@ const bola = (t, tam = '') => { const x = tipo(t); return html`<span class="bola
 const hoy = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 const fechaTxt = (f) => { if (!f) return ''; const d = new Date(f.length === 10 ? f + 'T12:00:00' : f); return isNaN(d) ? f : d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' }); };
 const JEFES = ['admin', 'estatal', 'distrito', 'federal', 'municipal'];
+const ADMIN_G = ['admin', 'estatal', 'municipal']; // pueden dar de alta gestores
+const puedeElegir = () => JEFES.includes(ctx.user.rol);
+const miNombre = () => ctx.user.nombre || ctx.user.username;
+const quienTxt = (g) => g.gestor || g.capturador || '';
 const concepto = (g) => (g.subtipo ? `${g.cantidad > 1 ? g.cantidad + ' × ' : ''}${g.subtipo}` : tipo(g.tipo)[1]);
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => {});
@@ -60,8 +64,9 @@ function marco(activo, titulo, contenido, { atras } = {}) {
       <a href="#/nueva" class="nueva-l">＋ Registrar apoyo</a>
       <a href="#/" class="${activo === 'inicio' ? 'sel' : ''}">🏠 Inicio</a>
       <a href="#/resumen" class="${activo === 'resumen' ? 'sel' : ''}">📊 Resumen y Excel</a>
+      ${ADMIN_G.includes(u.rol) ? html`<a href="#/gestores" class="${activo === 'gestores' ? 'sel' : ''}">🙋 Gestores (usuarios)</a>` : ''}
       <button class="l" data-accion="enviar">🔄 Enviar lo guardado</button>
-      <a href="../">🗳️ App de Estructura</a>
+      ${u.rol === 'gestor' ? '' : html`<a href="../">🗳️ App de Estructura</a>`}
       <button class="l" data-accion="ayuda">❓ ¿Cómo se usa?</button>
       <div class="usuario"><b>${u.nombre || u.username}</b><small>${u.username}</small><br>
         <span class="red ${enLinea ? '' : 'off'}" data-red>${enLinea ? 'En línea' : 'Sin internet'}</span>
@@ -80,7 +85,7 @@ function marco(activo, titulo, contenido, { atras } = {}) {
       <a href="#/" class="${activo === 'inicio' ? 'sel' : ''}"><span class="ico">🏠</span>Inicio</a>
       <a href="#/resumen" class="${activo === 'resumen' ? 'sel' : ''}"><span class="ico">📊</span>Resumen</a>
       <a href="#/nueva" class="fab" aria-label="Registrar apoyo">＋</a>
-      <button data-accion="ayuda"><span class="ico">❓</span>Ayuda</button>
+      ${ADMIN_G.includes(u.rol) ? html`<a href="#/gestores" class="${activo === 'gestores' ? 'sel' : ''}"><span class="ico">🙋</span>Gestores</a>` : html`<button data-accion="ayuda"><span class="ico">❓</span>Ayuda</button>`}
       <button data-accion="menu"><span class="ico">☰</span>Más</button>
     </nav>
   </div>`);
@@ -104,8 +109,9 @@ function menu() {
     <div class="menu-lista">
       <a class="btn bloque" href="#/nueva">＋ Registrar apoyo o gestión</a>
       <a class="btn bloque" href="#/resumen">📊 Resumen y Excel</a>
+      ${ADMIN_G.includes(ctx.user.rol) ? html`<a class="btn bloque" href="#/gestores">🙋 Gestores: dar usuarios</a>` : ''}
       <button class="btn bloque" data-a="enviar">🔄 Enviar lo guardado ahora</button>
-      <a class="btn bloque" href="../">🗳️ Ir a la app de Estructura</a>
+      ${ctx.user.rol === 'gestor' ? '' : html`<a class="btn bloque" href="../">🗳️ Ir a la app de Estructura</a>`}
       <button class="btn bloque" data-a="ayuda">❓ ¿Cómo se usa?</button>
       <button class="btn bloque peligro" data-a="salir">Cerrar sesión</button>
       <button class="btn bloque fantasma" data-cerrar>Cerrar</button>
@@ -183,7 +189,7 @@ function pantallaCompromiso() {
 function pantallaPassword() {
   render(app, html`<main class="pantalla-simple">
     <h1>Cree su contraseña</h1>
-    <p class="muted">Por seguridad, cambie la contraseña que le dieron por una propia (mínimo ${ctx.user.rol === 'capturador' ? 8 : 10} caracteres). No la comparta.</p>
+    <p class="muted">Por seguridad, cambie la contraseña que le dieron por una propia (mínimo ${ctx.user.rol === 'capturador' || ctx.user.rol === 'gestor' ? 8 : 10} caracteres). No la comparta.</p>
     <form class="card" id="f">
       <label class="campo"><span>Contraseña actual</span><input type="password" name="a" autocomplete="current-password" required></label>
       <label class="campo"><span>Nueva contraseña</span><input type="password" name="n" autocomplete="new-password" minlength="8" required></label>
@@ -207,6 +213,7 @@ async function siguiente() {
       const r = await llamar('gInicio');
       ctx.user = r.user; ctx.municipios = r.municipios || [];
       await kvSet('user', r.user); await kvSet('municipios', ctx.municipios);
+      cargarPersonas();
     } catch (e) {
       if (e.code === 'COMPROMISO') { ctx.user.acepto_compromiso = false; return siguiente(); }
       if (e.code === 'PASSWORD') { ctx.user.debe_cambiar_pass = true; return siguiente(); }
@@ -214,6 +221,7 @@ async function siguiente() {
     }
   }
   iniciarEnvio();
+  cargarPersonas();
   rutear();
   if (!(await kvGet('ayuda-vista'))) { ayuda(); kvSet('ayuda-vista', true); }
 }
@@ -229,6 +237,7 @@ function rutear() {
   if (ruta === 'editar' && arg) return editar(arg);
   if (ruta === 'g' && arg) return detalle(decodeURIComponent(arg));
   if (ruta === 'resumen') return resumen();
+  if (ruta === 'gestores' && ADMIN_G.includes(ctx.user.rol)) return gestores();
   return inicio();
 }
 window.addEventListener('hashchange', rutear);
@@ -257,6 +266,7 @@ async function inicio() {
       <button type="button" class="chip ${f.estado ? '' : 'sel'}" data-e="">Todos los estados</button>
       ${Object.entries(ESTADOS).map(([k, x]) => html`<button type="button" class="chip ${f.estado === k ? 'sel' : ''}" data-e="${k}">${x[0]}</button>`)}
     </div>
+    ${f.gestor_id ? html`<div class="aviso fila"><span class="crece">🙋 Viendo las gestiones de <b>${f.gestor}</b></span><button type="button" class="btn chico" id="quitar-gestor">✕ Ver todas</button></div>` : ''}
     <div class="titulo-lista"><h2>Últimos registros</h2><span class="small muted" id="cuantos"></span></div>
     <ul class="rejilla" id="lista"><li class="vacio">Cargando…</li></ul>
     <p class="centro"><button class="btn oculto" id="mas">Ver más</button></p>`);
@@ -269,6 +279,7 @@ async function inicio() {
     cargarLista();
   });
   chips('#tipos', 'data-t', 'tipo'); chips('#estados', 'data-e', 'estado');
+  const qg = $('#quitar-gestor'); if (qg) qg.onclick = () => { f.gestor_id = ''; f.gestor = ''; inicio(); };
   let antes = (await cola()).length;
   quitarOyente = alCambiar(async () => {
     pintarLocales();
@@ -295,7 +306,8 @@ function itemLista(g) {
       <b>${g.titulo}</b>
       <span class="meta">${concepto(g)}${g.beneficiados ? ` · 👥 ${num(g.beneficiados)}` : ''}</span>
       <span class="meta">📅 ${fechaTxt(g.fecha)}${g.municipio || g.localidad ? ' · 📍 ' + [g.localidad, g.municipio].filter(Boolean).join(', ') : ''}</span>
-      <span class="pie">${estadoEtq(g.estado)}<span class="small muted">#${g.id}${g.archivos ? ` · 📎 ${g.archivos}` : ''}${g.mia ? '' : ' · ' + g.capturador}</span></span>
+      <span class="meta quien">🙋 ${quienTxt(g)}</span>
+      <span class="pie">${estadoEtq(g.estado)}<span class="small muted">#${g.id}${g.archivos ? ` · 📎 ${g.archivos}` : ''}</span></span>
     </span></a></li>`;
 }
 
@@ -303,7 +315,7 @@ let sigLista = 0;
 async function cargarLista(mas = false) {
   const ul = $('#lista'); if (!ul) return;
   const f = ctx.filtro;
-  const filtrado = f.q || f.estado || f.tipo;
+  const filtrado = f.q || f.estado || f.tipo || f.gestor_id;
   if (!mas) render(ul, html`<li class="vacio">Cargando…</li>`);
   try {
     const r = await llamar('gLista', { ...f, tras: mas ? sigLista : 0 });
@@ -374,7 +386,9 @@ function campos(g = {}) {
       <label class="campo"><span>Fecha</span><input type="date" name="fecha" value="${g.fecha || hoy()}" max="${hoy()}" required></label>
     </section>
     <section class="card">
-      <h2><span class="num-sec">3</span>¿A quién?</h2>
+      <h2><span class="num-sec">3</span>¿Quién la realizó? y ¿a quién?</h2>
+      ${puedeElegir() ? html`<label class="campo"><span>🙋 Gestión realizada por</span><select name="gestor_id">${quienOpciones(g)}</select></label>`
+        : html`<div class="quien-fijo">🙋 Realizada por <b>${g.gestor || miNombre()}</b></div><input type="hidden" name="gestor_id" value="${g.gestor_id || ''}">`}
       <label class="campo"><span>Nombre de la persona, familia o grupo</span><input type="text" name="solicitante" maxlength="160" value="${g.solicitante || ''}" placeholder="Ej. Sra. María López / Vecinos de la colonia"></label>
       <label class="campo"><span>Teléfono</span><input type="tel" name="telefono" inputmode="tel" maxlength="15" value="${g.telefono || ''}"></label>
     </section>
@@ -436,7 +450,7 @@ function leerCampos(f) {
     titulo: f.titulo.value.trim(), tipo: f.tipo.value || 'otro', subtipo: f.subtipo.value.trim(), cantidad: f.cantidad.value,
     fecha: f.fecha.value, estado: f.estado.value, municipio: f.municipio.value.trim().toUpperCase(), seccion: f.seccion.value,
     localidad: f.localidad.value.trim(), lat: f.lat.value, lng: f.lng.value, solicitante: f.solicitante.value.trim(), telefono: f.telefono.value.trim(),
-    dependencia: f.dependencia.value.trim(), descripcion: f.descripcion.value.trim(), beneficiados: f.beneficiados.value,
+    dependencia: f.dependencia.value.trim(), descripcion: f.descripcion.value.trim(), beneficiados: f.beneficiados.value, gestor_id: f.gestor_id.value,
   };
   // Título automático: "Silla de ruedas · María López" o "Cena a ciudadanos · Col. Centro"
   if (!d.titulo) d.titulo = [d.subtipo || tipo(d.tipo)[1], d.solicitante || d.localidad || (d.municipio && d.municipio.charAt(0) + d.municipio.slice(1).toLowerCase())].filter(Boolean).join(' · ').slice(0, 160);
@@ -570,7 +584,8 @@ function pintarDetalle(v, r, c) {
             ${dato('📍', 'Dónde', g.municipio || g.localidad ? html`${[g.localidad, g.municipio].filter(Boolean).join(', ')}${g.seccion ? ` · Secc. ${g.seccion}` : ''}
               ${g.lat != null ? html`<br><a href="https://maps.google.com/?q=${g.lat},${g.lng}" target="_blank" rel="noopener">Ver en el mapa</a>` : ''}` : '')}
             ${dato('🏛️', 'Dependencia o institución', g.dependencia)}
-            ${dato('✍️', 'Registró', `${g.capturador} · ${fechaTxt(g.creado)}`)}
+            ${dato('🙋', 'Realizó la gestión', html`<b>${quienTxt(g)}</b>`)}
+            ${dato('✍️', 'Registró en la app', `${g.capturador} · ${fechaTxt(g.creado)}`)}
           </dl>
           ${g.descripcion ? html`<p class="desc">${g.descripcion}</p>` : ''}
         </section>
@@ -718,6 +733,120 @@ async function compartir(g, notas) {
   } catch { /* canceló */ }
 }
 
+// ---------- Quién realizó ----------
+async function cargarPersonas() {
+  if (!puedeElegir()) return;
+  try { const r = await llamar('gPersonas'); ctx.personas = r.lista || []; kvSet('personas', ctx.personas); }
+  catch { ctx.personas = (await kvGet('personas')) || []; }
+}
+function quienOpciones(g = {}) {
+  const sel = String(g.gestor_id || ctx.user.id);
+  const lista = ctx.personas.length ? ctx.personas.slice() : [{ id: ctx.user.id, nombre: miNombre(), rol: ctx.user.rol }];
+  if (!lista.some((p) => String(p.id) === sel) && g.gestor_id) lista.unshift({ id: g.gestor_id, nombre: g.gestor, rol: '' });
+  const yo = lista.filter((p) => p.id === ctx.user.id), ges = lista.filter((p) => p.id !== ctx.user.id && p.rol === 'gestor'), otros = lista.filter((p) => p.id !== ctx.user.id && p.rol !== 'gestor');
+  const op = (p, extra = '') => html`<option value="${p.id}" ${String(p.id) === sel ? 'selected' : ''}>${p.nombre}${extra}</option>`;
+  return html`${yo.map((p) => op(p, ' (yo)'))}${ges.length ? html`<optgroup label="Gestores">${ges.map((p) => op(p))}</optgroup>` : ''}${otros.length ? html`<optgroup label="Responsables">${otros.map((p) => op(p))}</optgroup>` : ''}`;
+}
+
+// ---------- Gestores (usuarios que solo entran a esta app) ----------
+const sugerirUsuario = (nombre) => {
+  const p = nombre.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z\s]/g, '').trim().split(/\s+/).filter(Boolean);
+  return p.length ? (p[0] + (p[1] ? '.' + p[1] : '')).slice(0, 30) : '';
+};
+function credenciales(r, nombre, titulo) {
+  const enlace = new URL('./', location.href).href.split('#')[0];
+  const txt = `Hola ${nombre || ''} 👋\nYa tienes acceso a la app de Gestiones del MIS 🤠\n\nEntra aquí: ${enlace}\nUsuario: ${r.username}\nContraseña temporal: ${r.password}\n\nAl entrar te pedirá crear tu propia contraseña. Agrégala a tu pantalla de inicio para usarla como app.`;
+  const d = dialogo(String(html`<h2>${titulo}</h2>
+    <div class="credencial"><div><small>Usuario</small><b>${r.username}</b></div><div><small>Contraseña temporal</small><b>${r.password}</b></div></div>
+    <p class="small muted">Mándeselos al gestor. Al entrar, la app le pedirá crear su propia contraseña. Esta contraseña no se vuelve a mostrar.</p>
+    <div class="menu-lista">
+      <a class="btn primario bloque" href="https://wa.me/?text=${encodeURIComponent(txt)}" target="_blank" rel="noopener">💬 Mandar por WhatsApp</a>
+      <button class="btn bloque" id="copiar">📋 Copiar datos</button>
+      <button class="btn bloque fantasma" data-cerrar>Listo</button>
+    </div>`));
+  d.querySelector('#copiar').onclick = async () => { try { await navigator.clipboard.writeText(txt); toast('Copiado'); } catch { toast('No se pudo copiar', 'mal'); } };
+}
+function dialogoGestor(x, alGuardar) {
+  const nuevo = !x;
+  x = x || {};
+  const d = dialogo(String(html`<h2>${nuevo ? 'Nuevo gestor' : 'Editar gestor'}</h2>
+    <form id="fg">
+      <label class="campo"><span>Nombre completo *</span><input type="text" name="nombre" maxlength="100" required value="${x.nombre || ''}" placeholder="Ej. Pedro Sánchez Ruiz"></label>
+      ${nuevo ? html`<label class="campo"><span>Usuario para entrar *</span><input type="text" name="username" maxlength="40" autocapitalize="none" required placeholder="Ej. pedro.sanchez">
+        <span class="ayuda">Solo letras minúsculas, números y punto. Se sugiere solo con el nombre.</span></label>` : html`<p class="small muted">Usuario: <b>${x.usuario}</b></p>`}
+      <label class="campo"><span>Teléfono</span><input type="tel" name="telefono" inputmode="tel" maxlength="15" value="${x.telefono || ''}"></label>
+      ${ctx.user.rol === 'municipal' ? html`<p class="small muted">Municipio: <b>${ctx.user.municipio}</b></p><input type="hidden" name="municipio" value="">`
+        : html`<label class="campo"><span>Municipio donde trabaja (opcional)</span><input type="text" name="municipio" list="lista-mun3" autocomplete="off" value="${x.municipio || ''}"></label>
+        <datalist id="lista-mun3">${ctx.municipios.map((m) => html`<option value="${m}">`)}</datalist>`}
+      <button class="btn grande primario bloque">${nuevo ? '＋ Crear y dar usuario' : '💾 Guardar'}</button><p></p>
+      <button type="button" class="btn bloque fantasma" data-cerrar>Cancelar</button>
+    </form>`));
+  const f = d.querySelector('#fg');
+  let tocado = false;
+  if (nuevo) {
+    f.username.addEventListener('input', () => { tocado = true; });
+    f.nombre.addEventListener('input', () => { if (!tocado) f.username.value = sugerirUsuario(f.nombre.value); });
+  }
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const b = f.querySelector('button'); b.disabled = true;
+    const datos = { nombre: f.nombre.value.trim(), telefono: f.telefono.value.trim(), municipio: f.municipio.value.trim().toUpperCase() };
+    try {
+      if (nuevo) {
+        const r = await llamar('gCrearGestor', { ...datos, username: f.username.value.trim().toLowerCase() });
+        d.close(); credenciales(r, datos.nombre, '✅ Gestor creado');
+      } else { await llamar('gEditarGestor', { ...datos, id: x.id }); d.close(); toast('Guardado'); }
+      cargarPersonas(); alGuardar();
+    } catch (err) { toast(err.code === 'OFFLINE' ? 'Para dar usuarios necesita internet' : err.message, 'mal'); b.disabled = false; }
+  };
+}
+async function gestores() {
+  const v = marco('gestores', 'Gestores', html`
+    <section class="hero hero-chico">
+      <div><h1>🙋 Gestores</h1><p>Dé usuario a cada persona que hace gestiones. Así queda registrado exactamente quién hizo cada una. Los gestores solo entran a esta app.</p></div>
+      <button class="btn nueva" id="nuevo-g">＋ Dar usuario a un gestor</button>
+    </section>
+    <div class="titulo-lista"><h2>Usuarios gestores</h2><span class="small muted" id="cuantos-g"></span></div>
+    <ul class="rejilla lista-gestores" id="lista-g"><li class="vacio">Cargando…</li></ul>`);
+  const cargar = async () => {
+    const ul = $('#lista-g'); if (!ul) return;
+    try {
+      const r = await llamar('gGestores');
+      $('#cuantos-g').textContent = `${r.lista.filter((x) => x.activo).length} activos`;
+      render(ul, r.lista.length ? html`${r.lista.map((x) => html`<li class="item gestor ${x.activo ? '' : 'inactivo'}">
+        <span class="avatar">${(x.nombre || x.usuario).split(/\s+/).slice(0, 2).map((p) => p[0]).join('').toUpperCase()}</span>
+        <span class="cuerpo">
+          <b>${x.nombre || x.usuario}</b>
+          <span class="meta">@${x.usuario}${x.municipio ? ' · 📍 ' + x.municipio : ''}${x.telefono ? ' · 📞 ' + x.telefono : ''}</span>
+          <span class="meta">📋 ${num(x.gestiones)} gestión(es)${x.ultima ? ' · última ' + fechaTxt(x.ultima) : ''} · ${x.ultimo_acceso ? 'entró ' + fechaTxt(x.ultimo_acceso) : 'aún no entra'}</span>
+          <span class="pie">${x.activo ? html`<span class="etq ok">Activo</span>` : html`<span class="etq mal">Desactivado</span>`}</span>
+          <span class="acciones-g">
+            <button class="btn chico" data-ver="${x.id}">📋 Sus gestiones</button>
+            <button class="btn chico" data-ed="${x.id}">✏️ Editar</button>
+            <button class="btn chico" data-pass="${x.id}">🔑 Nueva contraseña</button>
+            <button class="btn chico ${x.activo ? 'peligro' : ''}" data-act="${x.id}">${x.activo ? '⛔ Desactivar' : '✅ Activar'}</button>
+          </span>
+        </span></li>`)}`
+        : html`<li class="vacio"><span class="grande">🙋</span>Aún no hay gestores. Toque <b>“Dar usuario a un gestor”</b>.</li>`);
+      const de = (id) => r.lista.find((x) => String(x.id) === String(id));
+      ul.querySelectorAll('[data-ver]').forEach((b) => (b.onclick = () => { const x = de(b.dataset.ver); Object.assign(ctx.filtro, { gestor_id: String(x.id), gestor: x.nombre || x.usuario, q: '', estado: '', tipo: '' }); location.hash = '#/'; }));
+      ul.querySelectorAll('[data-ed]').forEach((b) => (b.onclick = () => dialogoGestor(de(b.dataset.ed), cargar)));
+      ul.querySelectorAll('[data-pass]').forEach((b) => (b.onclick = async () => {
+        const x = de(b.dataset.pass);
+        if (!confirm(`¿Dar una contraseña nueva a ${x.nombre}? La anterior dejará de servir.`)) return;
+        try { const res = await llamar('gResetGestor', { id: x.id }); credenciales(res, x.nombre, '🔑 Contraseña nueva'); cargar(); } catch (e) { toast(e.message, 'mal'); }
+      }));
+      ul.querySelectorAll('[data-act]').forEach((b) => (b.onclick = async () => {
+        const x = de(b.dataset.act);
+        if (x.activo && !confirm(`¿Desactivar a ${x.nombre}? Ya no podrá entrar. Sus gestiones se conservan.`)) return;
+        try { await llamar('gEditarGestor', { id: x.id, activo: !x.activo }); toast(x.activo ? 'Desactivado' : 'Activado'); cargar(); cargarPersonas(); } catch (e) { toast(e.message, 'mal'); }
+      }));
+    } catch (e) { render(ul, html`<li class="aviso mal" style="list-style:none">${e.code === 'OFFLINE' ? 'Para ver los gestores necesita internet.' : e.message}</li>`); }
+  };
+  $('#nuevo-g', v).onclick = () => dialogoGestor(null, cargar);
+  cargar();
+}
+
 // ---------- Resumen y Excel ----------
 async function resumen() {
   const v = marco('resumen', 'Resumen', html`
@@ -730,11 +859,12 @@ async function resumen() {
         <div class="campo dos" style="gap:8px"><button class="btn primario">Ver</button><button type="button" class="btn oro" id="excel">⬇️ Excel</button></div>
       </div>
       <datalist id="lista-mun2">${ctx.municipios.map((m) => html`<option value="${m}">`)}</datalist>
-      ${JEFES.includes(ctx.user.rol) ? html`<label class="permiso" style="margin:0"><input type="checkbox" name="mias"><span>Solo los que yo registré</span></label>` : ''}
+      ${puedeElegir() ? html`<label class="campo"><span>🙋 Persona que realizó</span><select name="gestor_id"><option value="">Todas las personas</option>${ctx.personas.map((p) => html`<option value="${p.id}">${p.nombre}${p.rol === 'gestor' ? '' : ' (' + p.rol + ')'}</option>`)}</select></label>
+        <label class="permiso" style="margin:0"><input type="checkbox" name="mias"><span>Solo las mías</span></label>` : ''}
     </form>
     <div id="res"><p class="muted">Cargando…</p></div>`);
   const f = $('#fr', v);
-  const filtro = () => ({ desde: f.desde.value, hasta: f.hasta.value, tipo: f.tipo.value, municipio: f.municipio.value.trim(), mias: f.mias?.checked ? 1 : '' });
+  const filtro = () => ({ desde: f.desde.value, hasta: f.hasta.value, tipo: f.tipo.value, municipio: f.municipio.value.trim(), mias: f.mias?.checked ? 1 : '', gestor_id: f.gestor_id?.value || '' });
   const cargar = async () => {
     render($('#res'), html`<p class="muted">Cargando…</p>`);
     try { pintarResumen(await llamar('gResumen', filtro())); }
@@ -765,7 +895,7 @@ function pintarResumen(r) {
       ${tabla('Por estado', r.por_estado, (k) => (ESTADOS[k] || [k])[0])}
       ${tabla('Por mes', r.por_mes, mesTxt)}
       ${tabla('Por municipio', r.por_municipio, (k) => k || 'Sin municipio')}
-      ${tabla('Por persona que registró', r.por_persona, (k) => k)}
+      ${tabla('🙋 Por persona que la realizó', r.por_persona, (k) => k)}
     </div>`);
 }
 
@@ -790,7 +920,7 @@ async function descargarExcel(filtro) {
     const ws = wb.addWorksheet('Apoyos y gestiones', { views: [{ state: 'frozen', ySplit: 1 }] });
     const cols = [['Folio', 8], ['Fecha', 12], ['Título', 40], ['Tipo', 24], ['Concepto', 26], ['Cantidad', 10], ['Estado', 18], ['A quién', 26], ['Teléfono', 13], ['Municipio', 20],
       ['Localidad / colonia', 26], ['Sección', 8], ['Distrito local', 8], ['Dependencia', 28], ['Descripción', 50], ['Beneficiados', 12], ['Seguimiento', 60], ['Fotos/documentos', 10],
-      ['Mapa', 30], ['Registró', 16], ['Registrado el', 20]];
+      ['Mapa', 30], ['Realizó', 24], ['Registró en la app', 16], ['Registrado el', 20]];
     ws.columns = cols.map(([header, width]) => ({ header, width }));
     ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
     ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF6D0C45' } };
@@ -815,6 +945,7 @@ async function descargarExcel(filtro) {
   await cargarToken();
   ctx.user = await kvGet('user');
   ctx.municipios = (await kvGet('municipios')) || [];
+  ctx.personas = (await kvGet('personas')) || [];
   if (!ctx.user || !(await kvGet('token'))) {
     const s = await sesionDeEstructura(); // aprovecha la sesión de la app de Estructura en este celular
     if (s && s.user) { await setToken(s.token); ctx.user = s.user; await kvSet('user', s.user); } else return pantallaLogin();
