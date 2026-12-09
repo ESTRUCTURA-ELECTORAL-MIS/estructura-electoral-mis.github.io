@@ -13,7 +13,7 @@ const ladoMayor = async (blob) => {
 // Revisión en vivo: ¿la credencial está bien acomodada, enfocada, con luz y sin reflejo?
 // No lee los datos (eso lo hace Google después); revisa que la foto vaya a salir como para leerse bien.
 const LADO_ENVIO = 2000; // la foto se manda con su lado mayor a 2000 px: la nitidez se mide a ese tamaño
-const UMBRAL_NITIDEZ = 16; // calibrado con fotos de prueba: nítida ≈ 80, poco borrosa ≈ 23 (se lee), borrosa ≈ 9 (no)
+const UMBRAL_NITIDEZ = 10; // calibrado con fotos de prueba (la menor de las dos direcciones): nítida ≈ 40–75, poco borrosa o con poca luz ≈ 13–35 (se lee), borrosa o movida ≈ 0–6 (no)
 
 const gris = (d, n) => { const g = new Float32Array(n); for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = d[j] * 0.299 + d[j + 1] * 0.587 + d[j + 2] * 0.114; return g; };
 
@@ -33,7 +33,7 @@ function ladosEncontrados(g, w, h, m) {
         const x = vertical ? Math.round(m.x + t) : p, y = vertical ? p : Math.round(m.y + t);
         if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) continue;
         const gr = vertical ? Math.abs(g[(y + 2) * w + x] - g[(y - 2) * w + x]) : Math.abs(g[y * w + x + 2] - g[y * w + x - 2]);
-        if (gr > 14) G[i * N + k + ancho] = 1;
+        if (gr > 8) G[i * N + k + ancho] = 1;
       }
     });
     if (!ts.length) return 0;
@@ -71,13 +71,14 @@ function luzYReflejo(g, w, m) {
   const media = n ? suma / n : 0;
   return { media, desv: n ? Math.sqrt(Math.max(0, suma2 / n - media * media)) : 0, reflejo: bloques ? quemados / bloques : 0 };
 }
-// Nitidez: qué tan marcadas están las orillas de letras y figuras (solo donde hay orillas; no depende de cuánto texto haya)
+// Nitidez: qué tan marcadas están las orillas de letras y figuras (solo donde hay orillas; no depende de cuánto texto haya).
+// Se mide a lo ancho y a lo alto por separado: si la mano tembló, las orillas se borran en una dirección aunque en la otra se vean bien.
 function nitidezDe(g, w, h, acum) {
   for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
-    const i = y * w + x, v = g[i];
-    acum.n++;
-    const gr = Math.abs(g[i + 1] - g[i - 1]) + Math.abs(g[i + w] - g[i - w]);
-    if (gr > 30) { acum.lap += Math.abs(4 * v - g[i - 1] - g[i + 1] - g[i - w] - g[i + w]); acum.orillas++; }
+    const i = y * w + x, v2 = 2 * g[i];
+    const gx = Math.abs(g[i + 1] - g[i - 1]), gy = Math.abs(g[i + w] - g[i - w]);
+    if (gx > 24) { acum.lx += Math.abs(v2 - g[i - 1] - g[i + 1]); acum.nx++; }
+    if (gy > 24) { acum.ly += Math.abs(v2 - g[i - w] - g[i + w]); acum.ny++; }
   }
 }
 
@@ -85,8 +86,9 @@ function nitidezDe(g, w, h, acum) {
 export function evaluarCuadro(lados, centro, movimiento) {
   if (centro.media < 45) return { ok: false, motivo: 'Falta luz: busque un lugar más iluminado' };
   if (centro.desv < 12) return { ok: false, motivo: 'Ponga la credencial dentro del recuadro' };
-  // Al menos 3 orillas claras y la cuarta algo visible (a veces una orilla se confunde con el fondo)
-  const bien = lados.filter((x) => x >= 0.6).length, minimo = Math.min(...lados);
+  // Al menos 3 orillas rectas y claras y la cuarta algo visible (un dedo o el fondo pueden tapar una).
+  // Si la credencial está chueca o inclinada, sus orillas no siguen al recuadro y no cuentan.
+  const bien = lados.filter((x) => x >= 0.85).length, minimo = Math.min(...lados);
   if (bien < 3 || minimo < 0.3) return { ok: false, motivo: bien >= 2 ? 'Acomode la credencial justo a las orillas del recuadro' : 'Ponga la credencial dentro del recuadro, llenándolo' };
   if (movimiento > 10) return { ok: false, motivo: 'Sostenga quieto el celular' };
   if (centro.reflejo > 0.05) return { ok: false, motivo: 'Hay reflejo: incline un poco la credencial' };
@@ -111,7 +113,10 @@ export function crearRevisor(video, marcoEl) {
     const pad = 0.2, sx = Math.max(0, mx - mw * pad), sy = Math.max(0, my - mh * pad);
     const sw = Math.min(iw - sx, mw * (1 + 2 * pad)), sh = Math.min(ih - sy, mh * (1 + 2 * pad));
     const W = 320, H = Math.max(40, Math.round(W * sh / sw)), k = W / sw;
-    c1.width = W; c1.height = H; x1.drawImage(video, sx, sy, sw, sh, 0, 0, W, H);
+    if (c1.width !== W || c1.height !== H) { c1.width = W; c1.height = H; }
+    // Achicar promediando (calidad alta): así no se pierde la línea fina de la orilla de la credencial
+    x1.imageSmoothingEnabled = true; x1.imageSmoothingQuality = 'high';
+    x1.drawImage(video, sx, sy, sw, sh, 0, 0, W, H);
     const g1 = gris(x1.getImageData(0, 0, W, H).data, W * H);
     const lados = ladosEncontrados(g1, W, H, { x: (mx - sx) * k, y: (my - sy) * k, w: mw * k, h: mh * k });
     let movimiento = 0;
@@ -128,13 +133,14 @@ export function crearRevisor(video, marcoEl) {
       const px = Math.max(0, Math.min(iw - tw, mx + mw * fx - tw / 2)), py = Math.max(0, Math.min(ih - th, my + mh * fy - th / 2));
       x2.drawImage(video, px, py, Math.min(tw, iw), Math.min(th, ih), (j % 3) * TW, Math.floor(j / 3) * TH, TW, TH);
     });
-    const gt = gris(x2.getImageData(0, 0, TW * 3, TH * 2).data, TW * 3 * TH * 2), acum = { lap: 0, orillas: 0, n: 0 };
+    const gt = gris(x2.getImageData(0, 0, TW * 3, TH * 2).data, TW * 3 * TH * 2), acum = { lx: 0, nx: 0, ly: 0, ny: 0 }, total = TW * TH * 6;
     for (let j = 0; j < 6; j++) {
       const sub = new Float32Array(TW * TH), ox2 = (j % 3) * TW, oy2 = Math.floor(j / 3) * TH;
       for (let y = 0; y < TH; y++) sub.set(gt.subarray((oy2 + y) * TW * 3 + ox2, (oy2 + y) * TW * 3 + ox2 + TW), y * TW);
       nitidezDe(sub, TW, TH, acum);
     }
-    centro.nitidez = acum.orillas > acum.n * 0.004 ? acum.lap / acum.orillas : 0;
+    const nx = acum.nx > total * 0.002 ? acum.lx / acum.nx : 0, ny = acum.ny > total * 0.002 ? acum.ly / acum.ny : 0;
+    centro.nitidez = Math.min(nx, ny); centro.nitAncho = nx; centro.nitAlto = ny;
     const r = evaluarCuadro(lados, centro, movimiento);
     r.detalle = { lados: lados.map((x) => Math.round(x * 100) / 100), ...centro, movimiento };
     return r;
