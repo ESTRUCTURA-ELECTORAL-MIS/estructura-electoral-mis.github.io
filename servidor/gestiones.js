@@ -13,7 +13,9 @@ const soloTel = (s) => String(s || '').replace(/\D/g, '').slice(-10);
 const RE_UUID = /^[0-9a-f-]{36}$/i;
 const RE_FECHA = /^\d{4}-\d{2}-\d{2}$/;
 
-export const TIPOS = ['salud', 'educacion', 'obra', 'servicios', 'apoyo', 'tramite', 'seguridad', 'empleo', 'vivienda', 'campo', 'deporte', 'otro'];
+// Tipos de apoyo o gestión (los viejos 'servicios', 'apoyo' y 'seguridad' se siguen aceptando)
+export const TIPOS = ['salud', 'juridica', 'mesa', 'cena', 'siniestro', 'despensa', 'vivienda', 'educacion', 'economico', 'funerario', 'obra', 'tramite',
+  'evento', 'empleo', 'campo', 'deporte', 'servicios', 'apoyo', 'seguridad', 'otro'];
 export const ESTADOS = ['recibida', 'proceso', 'resuelta', 'noprocede'];
 const PARTE = 1500 * 1024;               // bytes por fila
 const MAX_ARCHIVO = 12 * 1024 * 1024;    // 12 MB por archivo
@@ -43,6 +45,8 @@ CREATE TABLE IF NOT EXISTS gestion_archivos (id INTEGER PRIMARY KEY AUTOINCREMEN
 CREATE INDEX IF NOT EXISTS ix_garc ON gestion_archivos(gestion_id);
 CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, data BLOB, PRIMARY KEY (archivo_id, parte));
 `);
+    const cols = this.sql.exec('PRAGMA table_info(gestiones)').toArray().map((c) => c.name);
+    if (!cols.includes('subtipo')) this.sql.exec("ALTER TABLE gestiones ADD COLUMN subtipo TEXT DEFAULT ''; ALTER TABLE gestiones ADD COLUMN cantidad INTEGER DEFAULT 0;");
   },
 
   accionesGestiones() {
@@ -114,7 +118,8 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
     const z = this.gZona(municipio, seccion);
     municipio = z.municipio || '';
     return {
-      titulo, tipo, estado, fecha, municipio, seccion, distrito: z.distrito, distrito_federal: z.distrito_federal,
+      titulo, tipo, estado, subtipo: linea(d.subtipo ?? previo.subtipo, 120),
+      cantidad: Math.max(0, Math.min(1e7, parseInt(d.cantidad ?? previo.cantidad, 10) || 0)), fecha, municipio, seccion, distrito: z.distrito, distrito_federal: z.distrito_federal,
       solicitante: linea(d.solicitante ?? previo.solicitante, 160), telefono: soloTel(d.telefono ?? previo.telefono),
       localidad: linea(d.localidad ?? previo.localidad, 160), dependencia: linea(d.dependencia ?? previo.dependencia, 200),
       descripcion: limpio(d.descripcion ?? previo.descripcion, 5000),
@@ -130,9 +135,9 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
     const ya = this.gPorUuid(uuid);
     if (ya) return { id: ya.id, ya: true };
     const x = this.gDatos(d);
-    this.run(`INSERT INTO gestiones (uuid, titulo, tipo, estado, fecha, solicitante, telefono, municipio, localidad, seccion, distrito, distrito_federal, dependencia,
-      descripcion, beneficiados, lat, lng, capturador_id, capturador, creado) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      uuid, x.titulo, x.tipo, x.estado, x.fecha, x.solicitante, x.telefono, x.municipio, x.localidad, x.seccion, x.distrito, x.distrito_federal, x.dependencia,
+    this.run(`INSERT INTO gestiones (uuid, titulo, tipo, subtipo, cantidad, estado, fecha, solicitante, telefono, municipio, localidad, seccion, distrito, distrito_federal, dependencia,
+      descripcion, beneficiados, lat, lng, capturador_id, capturador, creado) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      uuid, x.titulo, x.tipo, x.subtipo, x.cantidad, x.estado, x.fecha, x.solicitante, x.telefono, x.municipio, x.localidad, x.seccion, x.distrito, x.distrito_federal, x.dependencia,
       x.descripcion, x.beneficiados, x.lat, x.lng, u.id, u.usuario, ahora());
     const g = this.gPorUuid(uuid);
     this.bitacora(u, 'gestion_nueva', `#${g.id} ${x.titulo}`);
@@ -144,9 +149,9 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
     if (!g || !this.gVisible(u, g)) throw fallo(404, 'No se encontró la gestión');
     if (!this.gPuedeEditar(u, g)) throw fallo(403, 'Solo quien la registró o su responsable puede cambiarla');
     const x = this.gDatos(d, g);
-    this.run(`UPDATE gestiones SET titulo=?, tipo=?, estado=?, fecha=?, solicitante=?, telefono=?, municipio=?, localidad=?, seccion=?, distrito=?, distrito_federal=?,
+    this.run(`UPDATE gestiones SET titulo=?, tipo=?, subtipo=?, cantidad=?, estado=?, fecha=?, solicitante=?, telefono=?, municipio=?, localidad=?, seccion=?, distrito=?, distrito_federal=?,
       dependencia=?, descripcion=?, beneficiados=?, lat=?, lng=?, actualizado=? WHERE id = ?`,
-      x.titulo, x.tipo, x.estado, x.fecha, x.solicitante, x.telefono, x.municipio, x.localidad, x.seccion, x.distrito, x.distrito_federal,
+      x.titulo, x.tipo, x.subtipo, x.cantidad, x.estado, x.fecha, x.solicitante, x.telefono, x.municipio, x.localidad, x.seccion, x.distrito, x.distrito_federal,
       x.dependencia, x.descripcion, x.beneficiados, x.lat, x.lng, ahora(), g.id);
     this.bitacora(u, 'gestion_editar', `#${g.id}`);
     return this.gDetalle(u, { id: g.id });
@@ -247,7 +252,7 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
   },
 
   gPublica(g, u) {
-    return { id: g.id, uuid: g.uuid, titulo: g.titulo, tipo: g.tipo, estado: g.estado, fecha: g.fecha, solicitante: g.solicitante, telefono: g.telefono,
+    return { id: g.id, uuid: g.uuid, titulo: g.titulo, tipo: g.tipo, subtipo: g.subtipo || '', cantidad: g.cantidad || 0, estado: g.estado, fecha: g.fecha, solicitante: g.solicitante, telefono: g.telefono,
       municipio: g.municipio, localidad: g.localidad, seccion: g.seccion, distrito: g.distrito, dependencia: g.dependencia, descripcion: g.descripcion,
       beneficiados: g.beneficiados, lat: g.lat, lng: g.lng, capturador: g.capturador, creado: g.creado, actualizado: g.actualizado, archivos: g.archivos, notas: g.notas,
       mia: g.capturador_id === u.id, editable: this.gPuedeEditar(u, g), borrable: u.rol === 'admin' || g.capturador_id === u.id };
@@ -265,7 +270,7 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
     if (t) {
       const n = parseInt(t.replace(/^#/, ''), 10);
       if (/^#?\d+$/.test(t)) { w.push('(g.id = ? OR g.seccion = ? OR g.telefono LIKE ?)'); p.push(n, n, `%${t.replace(/\D/g, '')}%`); }
-      else { w.push("(g.titulo LIKE ? OR g.solicitante LIKE ? OR g.descripcion LIKE ? OR g.localidad LIKE ? OR g.dependencia LIKE ? OR g.municipio LIKE ? OR g.capturador LIKE ?)"); const l = `%${t}%`; p.push(l, l, l, l, l, norm(l), l); }
+      else { w.push("(g.titulo LIKE ? OR g.subtipo LIKE ? OR g.solicitante LIKE ? OR g.descripcion LIKE ? OR g.localidad LIKE ? OR g.dependencia LIKE ? OR g.municipio LIKE ? OR g.capturador LIKE ?)"); const l = `%${t}%`; p.push(l, l, l, l, l, l, norm(l), l); }
     }
     return { w: w.join(' AND '), p };
   },
@@ -300,6 +305,7 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
     return {
       total: t.n, beneficiados: t.b, archivos: t.a, este_mes: t.mes || 0,
       por_estado: cuenta('estado'), por_tipo: cuenta('tipo'), por_municipio: cuenta('municipio').slice(0, 60),
+      por_concepto: this.q(`SELECT subtipo k, COUNT(*) n, COALESCE(SUM(cantidad),0) c FROM gestiones g WHERE ${f.w} AND subtipo <> '' GROUP BY subtipo ORDER BY n DESC LIMIT 30`, ...f.p),
       por_mes: this.q(`SELECT substr(fecha,1,7) k, COUNT(*) n FROM gestiones g WHERE ${f.w} GROUP BY k ORDER BY k DESC LIMIT 12`, ...f.p),
       por_persona: JEFES.includes(u.rol) ? this.q(`SELECT capturador k, COUNT(*) n FROM gestiones g WHERE ${f.w} GROUP BY capturador ORDER BY n DESC LIMIT 50`, ...f.p) : [],
     };
@@ -318,7 +324,7 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
     }
     if (!tras) this.bitacora(u, 'gestion_exportar', '');
     return {
-      filas: filas.map((g) => [g.id, g.fecha, g.titulo, g.tipo, g.estado, g.solicitante, g.telefono, g.municipio, g.localidad, g.seccion || '', g.distrito || '',
+      filas: filas.map((g) => [g.id, g.fecha, g.titulo, g.tipo, g.subtipo || '', g.cantidad || '', g.estado, g.solicitante, g.telefono, g.municipio, g.localidad, g.seccion || '', g.distrito || '',
         g.dependencia, g.descripcion, g.beneficiados || 0, (notas.get(g.id) || []).join('\n'), g.archivos || 0,
         g.lat != null && g.lng != null ? `https://maps.google.com/?q=${g.lat},${g.lng}` : '', g.capturador, g.creado]),
       sig: filas.length === 500 ? filas[filas.length - 1].id : 0,

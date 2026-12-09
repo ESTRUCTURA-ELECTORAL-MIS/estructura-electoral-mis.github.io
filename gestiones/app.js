@@ -1,23 +1,44 @@
-// Gestiones del MIS — registro de gestiones con fecha, lugar, avances, fotos y documentos. Funciona sin internet.
+// Gestiones del MIS — registro de todos los apoyos y gestiones (salud, asesorías jurídicas, mesitas de atención, cenas,
+// siniestros, despensas, etc.) con fecha, lugar, beneficiarios, avances, fotos y documentos. Funciona sin internet.
+// Celular: barra inferior con botón central. PC: menú lateral.
 import { html, raw, render, $, toast, num, dialogo, uuid } from '../ui.js';
 import { COMPROMISO } from '../compromiso.js';
 import { llamar, cargarToken, setToken, kvGet, kvSet, cola, colaDel, borrarTodo, encolar, enviar, reintentar, iniciarEnvio, alCambiar, sesionDeEstructura } from './datos.js';
 import { prepararArchivo, tamTxt } from './fotos.js';
 
 const app = document.getElementById('app');
-const ctx = { user: null, municipios: [], filtro: { estado: '', q: '' } };
+const ctx = { user: null, municipios: [], filtro: { estado: '', tipo: '', q: '' } };
 
-export const TIPOS = {
-  salud: ['🏥', 'Salud'], educacion: ['🎓', 'Educación'], obra: ['🏗️', 'Obra pública'], servicios: ['💡', 'Servicios (agua, luz, drenaje)'],
-  apoyo: ['🤝', 'Apoyo social'], tramite: ['📄', 'Trámite o documento'], seguridad: ['🛡️', 'Seguridad'], empleo: ['💼', 'Empleo'],
-  vivienda: ['🏠', 'Vivienda'], campo: ['🌽', 'Campo'], deporte: ['⚽', 'Deporte y cultura'], otro: ['📌', 'Otro'],
+// [emoji, nombre, color, conceptos sugeridos]
+const TIPOS = {
+  salud: ['🩺', 'Salud', '#e11d48', ['Aparato auditivo', 'Silla de ruedas', 'Lentes', 'Medicamentos', 'Consulta médica', 'Estudios / análisis', 'Cirugía', 'Andadera', 'Muletas o bastón', 'Prótesis', 'Pañales', 'Traslado / ambulancia', 'Terapia']],
+  juridica: ['⚖️', 'Asesoría jurídica', '#7c3aed', ['Familiar (divorcio, pensión)', 'Penal / acompañamiento al MP', 'Propiedad / escrituras', 'Laboral', 'Civil / contratos', 'Trámite legal']],
+  mesa: ['🪑', 'Mesitas de atención', '#0891b2', ['Mesita de atención ciudadana', 'Jornada en colonia', 'Audiencia pública']],
+  cena: ['🍽️', 'Cenas y comidas', '#ea580c', ['Cena a ciudadanos', 'Comida comunitaria', 'Desayuno', 'Posada']],
+  siniestro: ['🔥', 'Emergencias y siniestros', '#dc2626', ['Incendio de casa', 'Inundación', 'Derrumbe', 'Accidente', 'Robo']],
+  despensa: ['🧺', 'Despensas y víveres', '#65a30d', ['Despensa', 'Cobijas', 'Ropa', 'Agua', 'Juguetes']],
+  vivienda: ['🏠', 'Vivienda y materiales', '#b45309', ['Láminas', 'Cemento', 'Tinaco', 'Pintura', 'Materiales de construcción', 'Mejora de vivienda']],
+  educacion: ['🎒', 'Educación', '#2563eb', ['Útiles escolares', 'Mochilas', 'Uniformes', 'Beca', 'Apoyo a escuela']],
+  economico: ['💵', 'Apoyo económico', '#059669', ['Apoyo en efectivo', 'Pago de servicio', 'Pasajes']],
+  funerario: ['🕊️', 'Gastos funerarios', '#64748b', ['Servicio funerario', 'Ataúd', 'Traslado']],
+  obra: ['🚧', 'Obra y servicios públicos', '#ca8a04', ['Alumbrado', 'Bacheo', 'Agua potable', 'Drenaje', 'Recolección de basura', 'Limpieza']],
+  tramite: ['📄', 'Trámites y documentos', '#4f46e5', ['Acta de nacimiento', 'CURP', 'INE', 'Programa social', 'Licencia o permiso']],
+  evento: ['🎉', 'Eventos comunitarios', '#db2777', ['Día del niño', 'Día de las madres', 'Posada', 'Festejo', 'Torneo']],
+  empleo: ['💼', 'Empleo y emprendimiento', '#0d9488', ['Bolsa de trabajo', 'Apoyo a emprendedor', 'Capacitación']],
+  campo: ['🌽', 'Campo', '#16a34a', ['Fertilizante', 'Semilla', 'Herramienta', 'Apoyo a productores']],
+  deporte: ['⚽', 'Deporte y cultura', '#0284c7', ['Uniformes deportivos', 'Balones', 'Torneo', 'Evento cultural']],
+  otro: ['✨', 'Otro', '#6b7280', []],
 };
-const ESTADOS = { recibida: ['Recibida', ''], proceso: ['En proceso', 'ambar'], resuelta: ['Resuelta', 'ok'], noprocede: ['No procede', 'mal'] };
-const tipoTxt = (t) => (TIPOS[t] || TIPOS.otro).join(' ');
+// Tipos de la primera versión (se siguen mostrando)
+const VIEJOS = { servicios: ['💡', 'Servicios', '#ca8a04', []], apoyo: ['🤝', 'Apoyo social', '#059669', []], seguridad: ['🛡️', 'Seguridad', '#475569', []] };
+const tipo = (t) => TIPOS[t] || VIEJOS[t] || TIPOS.otro;
+const ESTADOS = { resuelta: ['Entregada / resuelta', 'ok'], proceso: ['En proceso', 'amb'], recibida: ['Solicitada', ''], noprocede: ['No procede', 'mal'] };
 const estadoEtq = (e) => { const x = ESTADOS[e] || ESTADOS.recibida; return html`<span class="etq ${x[1]}">${x[0]}</span>`; };
+const bola = (t, tam = '') => { const x = tipo(t); return html`<span class="bola ${tam}" style="background:${x[2]}1f;color:${x[2]}">${x[0]}</span>`; };
 const hoy = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 const fechaTxt = (f) => { if (!f) return ''; const d = new Date(f.length === 10 ? f + 'T12:00:00' : f); return isNaN(d) ? f : d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' }); };
 const JEFES = ['admin', 'estatal', 'distrito', 'federal', 'municipal'];
+const concepto = (g) => (g.subtipo ? `${g.cantidad > 1 ? g.cantidad + ' × ' : ''}${g.subtipo}` : tipo(g.tipo)[1]);
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => {});
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -28,77 +49,115 @@ window.addEventListener('sesion-vencida', async () => {
   pantallaLogin();
 });
 
-// ---------- Barra superior y menú ----------
-function barra(titulo, atras) {
-  return html`<header class="top">
-    ${atras ? html`<button id="atras" aria-label="Regresar">←</button>` : html`<img class="top-logo" src="../sombrero.png" alt="MIS">`}
-    <div class="titulo"><b>${titulo || 'Gestiones del MIS'}</b><small>${ctx.user.nombre || ctx.user.username}</small></div>
-    <span class="estado-red ${navigator.onLine ? '' : 'off'}" id="red">${navigator.onLine ? 'En línea' : 'Sin internet'}</span>
-    <button id="menu" aria-label="Menú">☰</button>
-  </header>`;
+// ---------- Armazón: menú lateral (PC), cabecera y barra inferior (celular) ----------
+function marco(activo, titulo, contenido, { atras } = {}) {
+  const u = ctx.user;
+  const enLinea = navigator.onLine;
+  render(app, html`<div class="shell">
+    <aside class="lateral">
+      <div class="logo-l"><img src="../logo-mis.png" alt="Movimiento Independiente del Sombrero"></div>
+      <div class="app-n">Gestiones del MIS<small>Apoyos y gestiones a la ciudadanía</small></div>
+      <a href="#/nueva" class="nueva-l">＋ Registrar apoyo</a>
+      <a href="#/" class="${activo === 'inicio' ? 'sel' : ''}">🏠 Inicio</a>
+      <a href="#/resumen" class="${activo === 'resumen' ? 'sel' : ''}">📊 Resumen y Excel</a>
+      <button class="l" data-accion="enviar">🔄 Enviar lo guardado</button>
+      <a href="../">🗳️ App de Estructura</a>
+      <button class="l" data-accion="ayuda">❓ ¿Cómo se usa?</button>
+      <div class="usuario"><b>${u.nombre || u.username}</b><small>${u.username}</small><br>
+        <span class="red ${enLinea ? '' : 'off'}" data-red>${enLinea ? 'En línea' : 'Sin internet'}</span>
+        <p style="margin:10px 0 0"><button class="btn chico fantasma" style="color:#fff;border-color:rgba(255,255,255,.3)" data-accion="salir">Cerrar sesión</button></p></div>
+    </aside>
+    <div class="contenido">
+      <header class="cabeza">
+        ${atras ? html`<button class="icono-btn" id="atras" aria-label="Regresar">←</button>` : html`<img class="logo" src="../sombrero.png" alt="MIS">`}
+        <div class="tit"><b>${titulo}</b><small>${u.nombre || u.username}</small></div>
+        <span class="red ${enLinea ? '' : 'off'}" data-red>${enLinea ? 'En línea' : 'Sin internet'}</span>
+        <button class="icono-btn" id="menu" aria-label="Menú">☰</button>
+      </header>
+      <main id="vista">${contenido}</main>
+    </div>
+    <nav class="tabs">
+      <a href="#/" class="${activo === 'inicio' ? 'sel' : ''}"><span class="ico">🏠</span>Inicio</a>
+      <a href="#/resumen" class="${activo === 'resumen' ? 'sel' : ''}"><span class="ico">📊</span>Resumen</a>
+      <a href="#/nueva" class="fab" aria-label="Registrar apoyo">＋</a>
+      <button data-accion="ayuda"><span class="ico">❓</span>Ayuda</button>
+      <button data-accion="menu"><span class="ico">☰</span>Más</button>
+    </nav>
+  </div>`);
+  app.querySelectorAll('[data-accion]').forEach((b) => (b.onclick = () => accion(b.dataset.accion)));
+  $('#menu').onclick = menu;
+  const a = $('#atras'); if (a) a.onclick = typeof atras === 'function' ? atras : () => { location.hash = '#/'; };
+  return $('#vista');
 }
-function conectarBarra(atras) {
-  const m = $('#menu'); if (m) m.onclick = menu;
-  const a = $('#atras'); if (a) a.onclick = atras || (() => { location.hash = '#/'; });
-}
-const actualizarRed = () => { const r = $('#red'); if (r) { r.textContent = navigator.onLine ? 'En línea' : 'Sin internet'; r.className = 'estado-red ' + (navigator.onLine ? '' : 'off'); } };
+const actualizarRed = () => app.querySelectorAll('[data-red]').forEach((r) => { r.textContent = navigator.onLine ? 'En línea' : 'Sin internet'; r.className = 'red ' + (navigator.onLine ? '' : 'off'); });
 window.addEventListener('online', actualizarRed); window.addEventListener('offline', actualizarRed);
 
+async function accion(a) {
+  if (a === 'menu') return menu();
+  if (a === 'ayuda') return ayuda();
+  if (a === 'salir') return cerrarSesion();
+  if (a === 'enviar') { const n = await enviar(); toast(navigator.onLine ? `Enviados: ${n || 0}` : 'Sin internet: se enviará cuando haya señal'); }
+}
 function menu() {
   const d = dialogo(String(html`<h2>Menú</h2>
-    <p class="muted small">${ctx.user.username} · ${ctx.user.nombre || ''}</p>
-    <button class="btn bloque" data-a="nueva">➕ Nueva gestión</button><p></p>
-    <button class="btn bloque" data-a="resumen">📊 Resumen y Excel</button><p></p>
-    <button class="btn bloque" data-a="enviar">🔄 Enviar lo guardado ahora</button><p></p>
-    <a class="btn bloque" href="../">🗳️ Ir a la app de Estructura</a><p></p>
-    <button class="btn bloque" data-a="ayuda">❓ ¿Cómo se usa?</button><p></p>
-    <button class="btn bloque peligro" data-a="salir">Cerrar sesión</button><p></p>
-    <button class="btn bloque" data-cerrar>Cerrar menú</button>`));
-  d.addEventListener('click', async (e) => {
+    <p class="muted small">${ctx.user.nombre || ''} · ${ctx.user.username}</p>
+    <div class="menu-lista">
+      <a class="btn bloque" href="#/nueva">＋ Registrar apoyo o gestión</a>
+      <a class="btn bloque" href="#/resumen">📊 Resumen y Excel</a>
+      <button class="btn bloque" data-a="enviar">🔄 Enviar lo guardado ahora</button>
+      <a class="btn bloque" href="../">🗳️ Ir a la app de Estructura</a>
+      <button class="btn bloque" data-a="ayuda">❓ ¿Cómo se usa?</button>
+      <button class="btn bloque peligro" data-a="salir">Cerrar sesión</button>
+      <button class="btn bloque fantasma" data-cerrar>Cerrar</button>
+    </div>`));
+  d.addEventListener('click', (e) => {
+    if (e.target.closest('a')) return d.close();
     const a = e.target.closest('[data-a]')?.dataset.a;
-    if (!a) return;
-    d.close();
-    if (a === 'nueva') location.hash = '#/nueva';
-    if (a === 'resumen') location.hash = '#/resumen';
-    if (a === 'enviar') { const n = await enviar(); toast(navigator.onLine ? `Enviados: ${n || 0}` : 'Sin internet: se enviará cuando haya señal'); }
-    if (a === 'ayuda') ayuda();
-    if (a === 'salir') cerrarSesion();
+    if (a) { d.close(); accion(a); }
   });
 }
 function ayuda() {
-  dialogo(String(html`<h2>¿Cómo registro una gestión?</h2>
+  dialogo(String(html`<h2>¿Cómo registro un apoyo?</h2>
     <ol style="padding-left:20px">
-      <li>Toque <b>“Nueva gestión”</b>.</li>
-      <li>Escriba <b>de qué se trata</b>, elija el <b>tipo</b> y la <b>fecha</b>.</li>
-      <li>Anote el <b>lugar</b> y <b>quién la pidió</b> (si aplica).</li>
-      <li>Agregue <b>fotos</b> (con la cámara o de la galería) y <b>documentos PDF</b> (oficios, acuses).</li>
+      <li>Toque el botón <b>＋</b>.</li>
+      <li>Elija el <b>tipo</b> (Salud, Asesoría jurídica, Mesitas, Cenas, Siniestros…) y toque <b>qué se dio o se hizo</b> (silla de ruedas, aparato auditivo…).</li>
+      <li>Anote <b>a quién</b> y <b>dónde</b>, y la <b>fecha</b>.</li>
+      <li>Agregue <b>fotos</b> (cámara o galería) y <b>documentos PDF</b>.</li>
       <li>Toque <b>Guardar</b>.</li>
     </ol>
-    <p>Después, abra la gestión y use <b>“Agregar avance”</b> para anotar lo que va pasando (con fecha y fotos) hasta que quede <b>Resuelta</b>.</p>
-    <div class="aviso info">Funciona <b>sin internet</b>: lo guardado se envía solo cuando haya señal. No cierre sesión si tiene cosas “por enviar”.</div>
+    <p>Si el apoyo sigue en trámite, márquelo <b>En proceso</b> y después use <b>“Agregar avance”</b> hasta que quede <b>Entregado</b>.</p>
+    <div class="aviso">Funciona <b>sin internet</b>: lo guardado se envía solo cuando haya señal. No cierre sesión si tiene cosas “por enviar”.</div>
     <button class="btn bloque primario" data-cerrar>Entendido</button>`));
 }
 async function cerrarSesion() {
   const p = await cola();
-  if (p.length && !confirm(`Tiene ${p.length} cosa(s) sin enviar (gestiones, fotos o avances). Si cierra sesión SE PERDERÁN. ¿Cerrar de todos modos?`)) return;
+  if (p.length && !confirm(`Tiene ${p.length} cosa(s) sin enviar (apoyos, fotos o avances). Si cierra sesión SE PERDERÁN. ¿Cerrar de todos modos?`)) return;
   await borrarTodo(); await setToken(null); ctx.user = null;
   pantallaLogin();
 }
 
 // ---------- Entrada ----------
 function pantallaLogin() {
-  render(app, html`<main style="max-width:420px">
-    <img class="login-logo" src="../logo-mis.png" alt="Movimiento Independiente del Sombrero">
-    <h1 class="centro">Gestiones del MIS</h1>
-    <p class="centro muted">Registro de gestiones · Movimiento Independiente del Sombrero<br><small>Entre con su mismo usuario de la app de Estructura</small></p>
-    <form class="tarjeta" id="f">
-      <label class="campo"><span>Usuario</span><input type="text" name="u" autocomplete="username" autocapitalize="none" required></label>
-      <label class="campo"><span>Contraseña</span><input type="password" name="p" autocomplete="current-password" required></label>
-      <button class="btn grande primario bloque">Entrar</button>
-      <p class="ayuda mal" id="err"></p>
-    </form>
-    <p class="centro small muted">¿No tiene usuario? Pídalo al administrador.</p>
-  </main>`);
+  render(app, html`<div class="entrada">
+    <div class="marca">
+      <img src="../logo-mis.png" alt="Movimiento Independiente del Sombrero">
+      <h1>Gestiones del MIS</h1>
+      <p>Registro de apoyos y gestiones a la ciudadanía</p>
+      <div class="puntos"><span>🩺 Salud, sillas de ruedas, aparatos auditivos</span><span>⚖️ Asesorías jurídicas y mesitas de atención</span>
+        <span>🍽️ Cenas, despensas y apoyo en emergencias</span><span>📷 Con fotos, documentos y seguimiento</span></div>
+    </div>
+    <div class="der">
+      <form id="f">
+        <h2>Entrar</h2>
+        <p class="muted small" style="margin-top:-4px">Use su mismo usuario de la app de Estructura.</p>
+        <label class="campo"><span>Usuario</span><input type="text" name="u" autocomplete="username" autocapitalize="none" required></label>
+        <label class="campo"><span>Contraseña</span><input type="password" name="p" autocomplete="current-password" required></label>
+        <button class="btn grande primario bloque">Entrar</button>
+        <p class="ayuda mal" id="err"></p>
+      </form>
+      <p class="pie">¿No tiene usuario? Pídalo al administrador.</p>
+    </div>
+  </div>`);
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target; f.querySelector('button').disabled = true;
@@ -110,7 +169,7 @@ function pantallaLogin() {
   };
 }
 function pantallaCompromiso() {
-  render(app, html`<main>
+  render(app, html`<main class="pantalla-simple">
     <h1>Carta compromiso de confidencialidad</h1>
     <div class="compromiso-texto">${raw(COMPROMISO)}</div><p></p>
     <label class="permiso" id="l"><input type="checkbox" id="ok"><span><b>He leído y acepto</b> la carta compromiso.</span></label>
@@ -122,10 +181,10 @@ function pantallaCompromiso() {
   };
 }
 function pantallaPassword() {
-  render(app, html`<main style="max-width:460px">
+  render(app, html`<main class="pantalla-simple">
     <h1>Cree su contraseña</h1>
     <p class="muted">Por seguridad, cambie la contraseña que le dieron por una propia (mínimo ${ctx.user.rol === 'capturador' ? 8 : 10} caracteres). No la comparta.</p>
-    <form class="tarjeta" id="f">
+    <form class="card" id="f">
       <label class="campo"><span>Contraseña actual</span><input type="password" name="a" autocomplete="current-password" required></label>
       <label class="campo"><span>Nueva contraseña</span><input type="password" name="n" autocomplete="new-password" minlength="8" required></label>
       <label class="campo"><span>Repita la nueva contraseña</span><input type="password" name="n2" autocomplete="new-password" minlength="8" required></label>
@@ -174,89 +233,97 @@ function rutear() {
 }
 window.addEventListener('hashchange', rutear);
 
-// ---------- Inicio: lista de gestiones ----------
+// ---------- Inicio ----------
 async function inicio() {
-  render(app, html`${barra()}
-    <main>
-      <div class="kpis tres">
-        <div class="kpi"><div class="v" id="k-total">–</div><div class="l">Gestiones</div></div>
-        <div class="kpi"><div class="v" id="k-proceso">–</div><div class="l">En proceso</div></div>
-        <div class="kpi"><div class="v" id="k-resuelta">–</div><div class="l">Resueltas</div></div>
+  const nombre = String(ctx.user.nombre || ctx.user.username).split(' ')[0];
+  const f = ctx.filtro;
+  marco('inicio', 'Gestiones del MIS', html`
+    <section class="hero">
+      <div><h1>Hola, ${nombre} 👋</h1><p>Apoyos y gestiones del Movimiento del Sombrero</p></div>
+      <div class="stats">
+        <div class="stat"><b id="k-total">–</b><span>Apoyos registrados</span></div>
+        <div class="stat"><b id="k-mes">–</b><span>Este mes</span></div>
+        <div class="stat"><b id="k-benef">–</b><span>Personas beneficiadas</span></div>
       </div>
-      <a class="btn enorme primario bloque" href="#/nueva"><span class="ico">➕</span>Nueva gestión</a>
-      <p></p>
-      <div id="locales"></div>
-      <div class="tarjeta">
-        <form id="buscar" class="fila" style="margin-bottom:10px">
-          <input type="search" class="crece" name="q" placeholder="Buscar: nombre, colonia, folio…" value="${ctx.filtro.q}" style="flex:1;min-width:0">
-          <button class="btn" aria-label="Buscar">🔎</button>
-        </form>
-        <div class="pestanas" id="estados">
-          ${[['', 'Todas'], ...Object.entries(ESTADOS).map(([k, v]) => [k, v[0]])].map(([k, t]) => html`<button type="button" data-e="${k}" class="${ctx.filtro.estado === k ? 'sel' : ''}">${t}</button>`)}
-        </div>
-        <ul class="g-lista" id="lista"><li class="muted">Cargando…</li></ul>
-        <div class="centro"><button class="btn oculto" id="mas">Ver más</button></div>
-      </div>
-    </main>`);
-  conectarBarra();
-  $('#buscar').onsubmit = (e) => { e.preventDefault(); ctx.filtro.q = e.target.q.value.trim(); cargarLista(); };
-  $('#estados').onclick = (e) => {
-    const b = e.target.closest('[data-e]'); if (!b) return;
-    ctx.filtro.estado = b.dataset.e;
-    $('#estados').querySelectorAll('button').forEach((x) => x.classList.toggle('sel', x === b));
+      <a class="btn nueva" href="#/nueva">＋ Registrar apoyo o gestión</a>
+    </section>
+    <div id="locales"></div>
+    <form id="buscar" class="buscador"><input type="search" name="q" placeholder="Buscar: nombre, colonia, silla de ruedas, folio…" value="${f.q}" enterkeyhint="search"></form>
+    <div class="chips" id="tipos">
+      <button type="button" class="chip ${f.tipo ? '' : 'sel'}" data-t="">Todos</button>
+      ${Object.entries(TIPOS).map(([k, x]) => html`<button type="button" class="chip ${f.tipo === k ? 'sel' : ''}" data-t="${k}">${bola(k)}${x[1]}</button>`)}
+    </div>
+    <div class="chips" id="estados">
+      <button type="button" class="chip ${f.estado ? '' : 'sel'}" data-e="">Todos los estados</button>
+      ${Object.entries(ESTADOS).map(([k, x]) => html`<button type="button" class="chip ${f.estado === k ? 'sel' : ''}" data-e="${k}">${x[0]}</button>`)}
+    </div>
+    <div class="titulo-lista"><h2>Últimos registros</h2><span class="small muted" id="cuantos"></span></div>
+    <ul class="rejilla" id="lista"><li class="vacio">Cargando…</li></ul>
+    <p class="centro"><button class="btn oculto" id="mas">Ver más</button></p>`);
+  $('#buscar').onsubmit = (e) => { e.preventDefault(); f.q = e.target.q.value.trim(); e.target.q.blur(); cargarLista(); };
+  $('#buscar').q.addEventListener('search', (e) => { if (!e.target.value && f.q) { f.q = ''; cargarLista(); } });
+  const chips = (sel, attr, clave) => ($(sel).onclick = (e) => {
+    const b = e.target.closest(`[${attr}]`); if (!b) return;
+    f[clave] = b.getAttribute(attr);
+    $(sel).querySelectorAll('.chip').forEach((x) => x.classList.toggle('sel', x === b));
     cargarLista();
-  };
+  });
+  chips('#tipos', 'data-t', 'tipo'); chips('#estados', 'data-e', 'estado');
   let antes = (await cola()).length;
   quitarOyente = alCambiar(async () => {
     pintarLocales();
     const n = (await cola()).length;
-    if (n < antes) { cargarLista(); cargarNumeros(); } // algo se acaba de enviar: actualizar lista y números
+    if (n < antes) { cargarLista(); cargarNumeros(); }
     antes = n;
   });
-  pintarLocales();
-  cargarLista();
-  cargarNumeros();
+  pintarLocales(); cargarLista(); cargarNumeros();
 }
 
 async function cargarNumeros() {
-  const poner = (r) => { if (!$('#k-total')) return; const e = Object.fromEntries((r.por_estado || []).map((x) => [x.k, x.n]));
-    $('#k-total').textContent = num(r.total); $('#k-proceso').textContent = num(e.proceso || 0); $('#k-resuelta').textContent = num(e.resuelta || 0); };
+  const poner = (r) => { if (!$('#k-total')) return;
+    $('#k-total').textContent = num(r.total); $('#k-mes').textContent = num(r.este_mes); $('#k-benef').textContent = num(r.beneficiados); };
   try { const r = await llamar('gResumen', {}); poner(r); kvSet('numeros', r); }
   catch { const r = await kvGet('numeros'); if (r) poner(r); }
 }
 
 function itemLista(g) {
-  return html`<li><a href="#/g/${g.id}">
-    ${g.mini ? html`<img class="g-mini" src="data:image/jpeg;base64,${g.mini}" alt="">` : html`<span class="g-mini g-ico">${(TIPOS[g.tipo] || TIPOS.otro)[0]}</span>`}
-    <span class="crece"><b>${g.titulo}</b><br>
-      <span class="small muted">#${g.id} · ${fechaTxt(g.fecha)}${g.municipio ? ' · ' + g.municipio : ''}${g.localidad ? ', ' + g.localidad : ''}</span><br>
-      ${estadoEtq(g.estado)} <span class="small muted">${(TIPOS[g.tipo] || TIPOS.otro)[1]}${g.archivos ? ` · 📎 ${g.archivos}` : ''}${g.mia ? '' : ' · ' + g.capturador}</span>
+  const t = tipo(g.tipo);
+  return html`<li><a class="item" href="#/g/${g.id}">
+    ${g.mini ? html`<img class="portada" src="data:image/jpeg;base64,${g.mini}" alt="">` : html`<span class="portada" style="background:${t[2]}1c">${t[0]}</span>`}
+    <span class="cuerpo">
+      <span class="cat" style="color:${t[2]}">${t[0]} ${t[1]}</span>
+      <b>${g.titulo}</b>
+      <span class="meta">${concepto(g)}${g.beneficiados ? ` · 👥 ${num(g.beneficiados)}` : ''}</span>
+      <span class="meta">📅 ${fechaTxt(g.fecha)}${g.municipio || g.localidad ? ' · 📍 ' + [g.localidad, g.municipio].filter(Boolean).join(', ') : ''}</span>
+      <span class="pie">${estadoEtq(g.estado)}<span class="small muted">#${g.id}${g.archivos ? ` · 📎 ${g.archivos}` : ''}${g.mia ? '' : ' · ' + g.capturador}</span></span>
     </span></a></li>`;
 }
 
 let sigLista = 0;
 async function cargarLista(mas = false) {
   const ul = $('#lista'); if (!ul) return;
-  const q = { ...ctx.filtro, tras: mas ? sigLista : 0 };
-  if (!mas) render(ul, html`<li class="muted">Cargando…</li>`);
+  const f = ctx.filtro;
+  const filtrado = f.q || f.estado || f.tipo;
+  if (!mas) render(ul, html`<li class="vacio">Cargando…</li>`);
   try {
-    const r = await llamar('gLista', q);
+    const r = await llamar('gLista', { ...f, tras: mas ? sigLista : 0 });
     if (!$('#lista')) return;
     sigLista = r.sig;
-    const items = r.lista.map(itemLista);
-    if (mas) ul.insertAdjacentHTML('beforeend', String(html`${items}`));
-    else render(ul, r.lista.length ? html`${items}` : html`<li class="muted">${ctx.filtro.q || ctx.filtro.estado ? 'No hay gestiones con esa búsqueda.' : 'Aún no hay gestiones registradas.'}</li>`);
+    if (r.total != null) $('#cuantos').textContent = `${num(r.total)} en total`;
+    if (mas) ul.insertAdjacentHTML('beforeend', String(html`${r.lista.map(itemLista)}`));
+    else render(ul, r.lista.length ? html`${r.lista.map(itemLista)}` : html`<li class="vacio"><span class="grande">${filtrado ? '🔎' : '🤠'}</span>
+      ${filtrado ? 'No hay registros con esa búsqueda.' : html`Aún no hay apoyos registrados.<br><a href="#/nueva">Registre el primero</a>`}</li>`);
     const b = $('#mas'); b.classList.toggle('oculto', !r.sig); b.onclick = () => cargarLista(true);
-    if (!mas && !ctx.filtro.q && !ctx.filtro.estado) kvSet('lista', r.lista.slice(0, 25));
+    if (!mas && !filtrado) kvSet('lista', r.lista.slice(0, 25));
   } catch (e) {
     if (mas) return toast(e.message, 'mal');
-    const guardada = !ctx.filtro.q && !ctx.filtro.estado ? await kvGet('lista') : null;
-    render(ul, html`${e.code === 'OFFLINE' ? html`<li class="muted small">Sin internet. ${guardada ? 'Mostrando la última lista guardada.' : ''}</li>` : html`<li class="small" style="color:var(--rojo)">${e.message}</li>`}
+    const guardada = !filtrado ? await kvGet('lista') : null;
+    render(ul, html`<li class="aviso ${e.code === 'OFFLINE' ? 'amb' : 'mal'}" style="list-style:none">${e.code === 'OFFLINE' ? `Sin internet.${guardada ? ' Mostrando la última lista guardada.' : ''}` : e.message}</li>
       ${(guardada || []).map(itemLista)}`);
   }
 }
 
-// Lo que está guardado en el celular y falta enviar
+// Lo guardado en el celular que falta enviar
 async function pintarLocales() {
   const cont = $('#locales'); if (!cont) return;
   const c = await cola();
@@ -264,60 +331,94 @@ async function pintarLocales() {
   const gest = c.filter((x) => x.tipo === 'gestion').sort((a, b) => b.orden - a.orden);
   const otros = c.filter((x) => x.tipo !== 'gestion');
   const errores = c.filter((x) => x.estado === 'error');
-  render(cont, html`<div class="tarjeta borde-ambar">
+  render(cont, html`<div class="card" style="border:2px dashed var(--oro)">
     <h2>📱 Guardado en este celular</h2>
-    <p class="small muted">${navigator.onLine ? 'Enviando…' : 'Sin internet: se enviará solo cuando haya señal.'} ${gest.length ? `${gest.length} gestión(es)` : ''}${gest.length && otros.length ? ' y ' : ''}${otros.length ? `${otros.length} foto(s)/avance(s)` : ''} por enviar.</p>
+    <p class="small muted" style="margin-top:-4px">${navigator.onLine ? 'Enviando…' : 'Sin internet: se enviará solo cuando haya señal.'}
+      ${gest.length ? `${gest.length} registro(s)` : ''}${gest.length && otros.length ? ' y ' : ''}${otros.length ? `${otros.length} foto(s)/avance(s)` : ''} por enviar.</p>
     ${errores.length ? html`<div class="aviso mal">${errores.length} con problema. Revíselos abajo.</div>` : ''}
-    <ul class="g-lista">${gest.map((x) => html`<li><a href="#/g/${x.id}"><span class="g-mini g-ico">${(TIPOS[x.datos.tipo] || TIPOS.otro)[0]}</span>
-      <span class="crece"><b>${x.datos.titulo}</b><br><span class="small muted">${fechaTxt(x.datos.fecha)}${x.datos.municipio ? ' · ' + x.datos.municipio : ''}</span><br>
-      ${x.estado === 'error' ? html`<span class="etq mal">Problema</span> <span class="small" style="color:var(--rojo)">${x.error}</span>` : html`<span class="etq ambar">Por enviar</span>`}
-      <span class="small muted"> · 📎 ${c.filter((a) => a.tipo === 'archivo' && a.gestion_uuid === x.id).length}</span></span></a></li>`)}
-    ${otros.filter((x) => x.estado === 'error').map((x) => html`<li><span class="g-mini g-ico">${x.tipo === 'nota' ? '📝' : '📎'}</span><span class="crece">
-      <b>${x.tipo === 'nota' ? 'Avance' : x.datos.nombre}</b><br><span class="small" style="color:var(--rojo)">${x.error}</span></span>
-      <span class="fila" style="gap:6px"><button class="btn chico" data-re="${x.id}">Reintentar</button><button class="btn chico peligro" data-del="${x.id}">Quitar</button></span></li>`)}
+    <ul class="rejilla">${gest.map((x) => { const t = tipo(x.datos.tipo); return html`<li><a class="item local" href="#/g/${x.id}">
+      <span class="portada" style="background:${t[2]}1c">${t[0]}</span>
+      <span class="cuerpo"><span class="cat" style="color:${t[2]}">${t[1]}</span><b>${x.datos.titulo}</b>
+        <span class="meta">📅 ${fechaTxt(x.datos.fecha)}${x.datos.municipio ? ' · ' + x.datos.municipio : ''} · 📎 ${c.filter((a) => a.tipo === 'archivo' && a.gestion_uuid === x.id).length}</span>
+        <span class="pie">${x.estado === 'error' ? html`<span class="etq mal">Problema</span><span class="small" style="color:var(--mal)">${x.error}</span>` : html`<span class="etq amb">Por enviar</span>`}</span>
+      </span></a></li>`; })}
+    ${otros.filter((x) => x.estado === 'error').map((x) => html`<li class="item"><span class="portada" style="width:56px;height:56px;font-size:1.6rem">${x.tipo === 'nota' ? '📝' : '📎'}</span>
+      <span class="cuerpo"><b>${x.tipo === 'nota' ? 'Avance' : x.datos.nombre}</b><span class="meta" style="color:var(--mal);white-space:normal">${x.error}</span>
+      <span class="pie"><button class="btn chico" data-re="${x.id}">Reintentar</button><button class="btn chico peligro" data-del="${x.id}">Quitar</button></span></span></li>`)}
     </ul></div>`);
   cont.querySelectorAll('[data-re]').forEach((b) => (b.onclick = () => reintentar(b.dataset.re)));
   cont.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => { if (confirm('¿Quitar esto del celular? No se enviará.')) { await colaDel(b.dataset.del); pintarLocales(); } }));
 }
 
-// ---------- Formulario (nueva o editar) ----------
+// ---------- Formulario (nuevo o editar) ----------
 function campos(g = {}) {
-  const tipo = g.tipo || '';
+  const t = g.tipo || '';
+  const est = g.estado || 'resuelta';
   return html`
-    <label class="campo"><span>¿De qué se trata la gestión? *</span>
-      <input type="text" name="titulo" maxlength="160" required placeholder="Ej. Reparación de lámparas en la calle Morelos" value="${g.titulo || ''}"></label>
-    <div class="campo"><span class="etiqueta">Tipo de gestión</span>
-      <div class="opciones g-tipos" id="tipos">${Object.entries(TIPOS).map(([k, [i, t]]) => html`<button type="button" class="opcion ${tipo === k ? 'sel' : ''}" data-t="${k}"><span class="g-emo">${i}</span>${t}</button>`)}</div>
-      <input type="hidden" name="tipo" value="${tipo}"></div>
-    <div class="grid2">
-      <label class="campo"><span>Fecha de la gestión</span><input type="date" name="fecha" value="${g.fecha || hoy()}" max="${hoy()}" required></label>
-      <label class="campo"><span>Estado</span><select name="estado">${Object.entries(ESTADOS).map(([k, [t]]) => html`<option value="${k}" ${(g.estado || 'recibida') === k ? 'selected' : ''}>${t}</option>`)}</select></label>
-    </div>
-    <h3>📍 Lugar</h3>
-    <div class="grid2">
-      <label class="campo"><span>Municipio</span><input type="text" name="municipio" list="lista-mun" autocomplete="off" value="${g.municipio || ctx.user.municipio || ''}" placeholder="Escriba y elija"></label>
-      <label class="campo"><span>Sección electoral (si la sabe)</span><input type="number" name="seccion" inputmode="numeric" min="1" max="9999" value="${g.seccion || ''}"></label>
-    </div>
-    <datalist id="lista-mun">${ctx.municipios.map((m) => html`<option value="${m}">`)}</datalist>
-    <label class="campo"><span>Localidad, colonia o calle</span><input type="text" name="localidad" maxlength="160" value="${g.localidad || ''}"></label>
-    <div class="campo"><button type="button" class="btn bloque" id="gps">📌 ${g.lat != null ? 'Actualizar ubicación GPS' : 'Agregar ubicación GPS (opcional)'}</button>
-      <p class="ayuda" id="gps-txt">${g.lat != null ? `Ubicación guardada: ${g.lat}, ${g.lng}` : ''}</p>
-      <input type="hidden" name="lat" value="${g.lat ?? ''}"><input type="hidden" name="lng" value="${g.lng ?? ''}"></div>
-    <h3>👤 ¿Quién la pidió?</h3>
-    <div class="grid2">
-      <label class="campo"><span>Nombre del solicitante</span><input type="text" name="solicitante" maxlength="160" value="${g.solicitante || ''}"></label>
+    <section class="card todo">
+      <h2><span class="num-sec">1</span>¿Qué tipo de apoyo o gestión?</h2>
+      <div class="cats" id="cats">${Object.entries(TIPOS).map(([k, x]) => html`<button type="button" class="cat-op ${t === k ? 'sel' : ''}" data-t="${k}" style="--c:${x[2]}">${bola(k)}${x[1]}</button>`)}</div>
+      <input type="hidden" name="tipo" value="${t}">
+    </section>
+    <section class="card">
+      <h2><span class="num-sec">2</span>¿Qué se dio o se hizo?</h2>
+      <label class="campo"><span>Concepto</span><input type="text" name="subtipo" maxlength="120" value="${g.subtipo || ''}" placeholder="Ej. Silla de ruedas, asesoría familiar…"></label>
+      <div class="sugeridos" id="sugeridos"></div>
+      <div class="dos">
+        <label class="campo"><span>Cantidad entregada</span><input type="number" name="cantidad" inputmode="numeric" min="0" value="${g.cantidad || ''}" placeholder="Ej. 1"></label>
+        <label class="campo"><span>Personas beneficiadas</span><input type="number" name="beneficiados" inputmode="numeric" min="0" value="${g.beneficiados || ''}" placeholder="Ej. 1"></label>
+      </div>
+      <span class="etiqueta">Estado</span>
+      <div class="segmento" id="estado">${Object.entries(ESTADOS).map(([k, x]) => html`<button type="button" data-v="${k}" class="${est === k ? 'sel' : ''}">${x[0]}</button>`)}</div>
+      <input type="hidden" name="estado" value="${est}">
+      <label class="campo"><span>Fecha</span><input type="date" name="fecha" value="${g.fecha || hoy()}" max="${hoy()}" required></label>
+    </section>
+    <section class="card">
+      <h2><span class="num-sec">3</span>¿A quién?</h2>
+      <label class="campo"><span>Nombre de la persona, familia o grupo</span><input type="text" name="solicitante" maxlength="160" value="${g.solicitante || ''}" placeholder="Ej. Sra. María López / Vecinos de la colonia"></label>
       <label class="campo"><span>Teléfono</span><input type="tel" name="telefono" inputmode="tel" maxlength="15" value="${g.telefono || ''}"></label>
-    </div>
-    <h3>📝 Detalle</h3>
-    <label class="campo"><span>Dependencia o instancia (ante quién se gestiona)</span><input type="text" name="dependencia" maxlength="200" placeholder="Ej. Ayuntamiento, CFE, Secretaría de Salud" value="${g.dependencia || ''}"></label>
-    <label class="campo"><span>Descripción</span><textarea name="descripcion" rows="4" maxlength="5000" placeholder="Qué se pidió, qué se hizo, compromisos…">${g.descripcion || ''}</textarea></label>
-    <label class="campo"><span>Personas beneficiadas (aprox.)</span><input type="number" name="beneficiados" inputmode="numeric" min="0" value="${g.beneficiados || ''}"></label>`;
+    </section>
+    <section class="card">
+      <h2><span class="num-sec">4</span>¿Dónde?</h2>
+      <div class="dos apila">
+        <label class="campo"><span>Municipio</span><input type="text" name="municipio" list="lista-mun" autocomplete="off" value="${g.municipio || ctx.user.municipio || ''}" placeholder="Escriba y elija"></label>
+        <label class="campo"><span>Sección (si la sabe)</span><input type="number" name="seccion" inputmode="numeric" min="1" max="9999" value="${g.seccion || ''}"></label>
+      </div>
+      <datalist id="lista-mun">${ctx.municipios.map((m) => html`<option value="${m}">`)}</datalist>
+      <label class="campo"><span>Localidad, colonia o calle</span><input type="text" name="localidad" maxlength="160" value="${g.localidad || ''}"></label>
+      <button type="button" class="btn bloque" id="gps">📌 ${g.lat != null ? 'Actualizar ubicación GPS' : 'Agregar ubicación GPS (opcional)'}</button>
+      <p class="ayuda" id="gps-txt">${g.lat != null ? `Ubicación guardada: ${g.lat}, ${g.lng}` : ''}</p>
+      <input type="hidden" name="lat" value="${g.lat ?? ''}"><input type="hidden" name="lng" value="${g.lng ?? ''}">
+    </section>
+    <section class="card">
+      <h2><span class="num-sec">5</span>Detalles</h2>
+      <label class="campo"><span>Título (opcional, se arma solo)</span><input type="text" name="titulo" maxlength="160" value="${g.titulo || ''}" placeholder="Ej. Silla de ruedas para Don José"></label>
+      <label class="campo"><span>Dependencia o institución (si se gestionó ante alguien)</span><input type="text" name="dependencia" maxlength="200" placeholder="Ej. DIF, Ayuntamiento, IMSS, Fiscalía" value="${g.dependencia || ''}"></label>
+      <label class="campo"><span>Descripción</span><textarea name="descripcion" rows="4" maxlength="5000" placeholder="Qué se pidió, qué se entregó, compromisos…">${g.descripcion || ''}</textarea></label>
+    </section>`;
 }
 function conectarCampos(form) {
-  $('#tipos', form).onclick = (e) => {
+  const pintarSugeridos = () => {
+    const lista = tipo(form.tipo.value)[3] || [];
+    render($('#sugeridos', form), html`${lista.map((s) => html`<button type="button" class="chip ${form.subtipo.value === s ? 'sel' : ''}" data-s="${s}">${s}</button>`)}`);
+  };
+  $('#cats', form).onclick = (e) => {
     const b = e.target.closest('[data-t]'); if (!b) return;
     form.tipo.value = b.dataset.t;
-    form.querySelectorAll('#tipos .opcion').forEach((x) => x.classList.toggle('sel', x === b));
+    form.querySelectorAll('#cats .cat-op').forEach((x) => x.classList.toggle('sel', x === b));
+    pintarSugeridos();
+  };
+  $('#sugeridos', form).onclick = (e) => {
+    const b = e.target.closest('[data-s]'); if (!b) return;
+    form.subtipo.value = b.dataset.s;
+    if (!form.cantidad.value) form.cantidad.value = 1;
+    pintarSugeridos();
+  };
+  form.subtipo.addEventListener('input', pintarSugeridos);
+  $('#estado', form).onclick = (e) => {
+    const b = e.target.closest('[data-v]'); if (!b) return;
+    form.estado.value = b.dataset.v;
+    form.querySelectorAll('#estado button').forEach((x) => x.classList.toggle('sel', x === b));
   };
   $('#gps', form).onclick = () => {
     if (!navigator.geolocation) return toast('Este celular no permite ubicación', 'mal');
@@ -328,26 +429,32 @@ function conectarCampos(form) {
     }, (err) => { $('#gps-txt').textContent = err.code === 1 ? 'No dio permiso de ubicación. Puede activarlo en los ajustes del navegador.' : 'No se pudo obtener la ubicación. Intente al aire libre.'; },
     { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
   };
+  pintarSugeridos();
 }
-const leerCampos = (f) => ({
-  titulo: f.titulo.value.trim(), tipo: f.tipo.value || 'otro', fecha: f.fecha.value, estado: f.estado.value,
-  municipio: f.municipio.value.trim().toUpperCase(), seccion: f.seccion.value, localidad: f.localidad.value.trim(), lat: f.lat.value, lng: f.lng.value,
-  solicitante: f.solicitante.value.trim(), telefono: f.telefono.value.trim(), dependencia: f.dependencia.value.trim(),
-  descripcion: f.descripcion.value.trim(), beneficiados: f.beneficiados.value,
-});
+function leerCampos(f) {
+  const d = {
+    titulo: f.titulo.value.trim(), tipo: f.tipo.value || 'otro', subtipo: f.subtipo.value.trim(), cantidad: f.cantidad.value,
+    fecha: f.fecha.value, estado: f.estado.value, municipio: f.municipio.value.trim().toUpperCase(), seccion: f.seccion.value,
+    localidad: f.localidad.value.trim(), lat: f.lat.value, lng: f.lng.value, solicitante: f.solicitante.value.trim(), telefono: f.telefono.value.trim(),
+    dependencia: f.dependencia.value.trim(), descripcion: f.descripcion.value.trim(), beneficiados: f.beneficiados.value,
+  };
+  // Título automático: "Silla de ruedas · María López" o "Cena a ciudadanos · Col. Centro"
+  if (!d.titulo) d.titulo = [d.subtipo || tipo(d.tipo)[1], d.solicitante || d.localidad || (d.municipio && d.municipio.charAt(0) + d.municipio.slice(1).toLowerCase())].filter(Boolean).join(' · ').slice(0, 160);
+  return d;
+}
 
-// Selector de fotos y documentos (cámara, galería, PDF). Regresa una lista viva de archivos preparados.
+// Selector de fotos y documentos (cámara, galería, PDF)
 function selectorArchivos(cont) {
   const lista = [];
-  render(cont, html`<div class="g-botones">
-      <label class="btn"><input type="file" accept="image/*" capture="environment" hidden data-in>📷 Tomar foto</label>
-      <label class="btn"><input type="file" accept="image/*,application/pdf" multiple hidden data-in>🖼️ Galería o PDF</label>
+  render(cont, html`<div class="subir">
+      <label><input type="file" accept="image/*" capture="environment" hidden data-in><span class="ico">📷</span>Tomar foto<small>con la cámara</small></label>
+      <label><input type="file" accept="image/*,application/pdf" multiple hidden data-in><span class="ico">🖼️</span>Galería o PDF<small>fotos, oficios, acuses</small></label>
     </div>
     <p class="ayuda" data-msg></p>
-    <div class="g-fotos" data-fotos></div>`);
+    <div class="fotos" data-fotos></div>`);
   const pintar = () => {
-    render($('[data-fotos]', cont), html`${lista.map((a, i) => html`<div class="g-foto">
-      ${a.mini ? html`<img src="${a.url}" alt="">` : html`<span class="g-pdf">📄<small>${a.nombre}</small></span>`}
+    render($('[data-fotos]', cont), html`${lista.map((a, i) => html`<div class="foto">
+      ${a.mini ? html`<img src="${a.url}" alt="">` : html`<span class="pdf">📄<small>${a.nombre}</small></span>`}
       <button type="button" data-q="${i}" aria-label="Quitar">✕</button></div>`)}`);
     $('[data-fotos]', cont).querySelectorAll('[data-q]').forEach((b) => (b.onclick = () => { const [x] = lista.splice(Number(b.dataset.q), 1); if (x.url) URL.revokeObjectURL(x.url); pintar(); }));
   };
@@ -363,43 +470,35 @@ function selectorArchivos(cont) {
   }));
   return lista;
 }
-
 async function guardarArchivos(lista, gestion_uuid, nota_uuid = '') {
-  for (const a of lista) {
-    const id = uuid();
-    await encolar('archivo', gestion_uuid, { uuid: id, nombre: a.nombre, tipo: a.tipo, nota_uuid }, { blob: a.blob, mini: a.mini });
-  }
+  for (const a of lista) await encolar('archivo', gestion_uuid, { uuid: uuid(), nombre: a.nombre, tipo: a.tipo, nota_uuid }, { blob: a.blob, mini: a.mini });
 }
 
 function formulario() {
-  render(app, html`${barra('Nueva gestión', true)}
-    <main>
-      <form id="f" class="tarjeta" novalidate>
-        ${campos()}
-        <h3>📷 Fotos y documentos</h3>
-        <p class="small muted">Fotos del lugar, de la entrega, oficios, acuses de recibo, etc.</p>
+  let sucio = false;
+  const v = marco('nueva', 'Registrar apoyo', html`
+    <form id="f" class="form-pc" novalidate>
+      ${campos()}
+      <section class="card todo">
+        <h2><span class="num-sec">6</span>Fotos y documentos</h2>
         <div id="archivos"></div>
-        <p></p>
-        <button class="btn grande primario bloque" id="guardar">💾 Guardar gestión</button>
-      </form>
-    </main>`);
-  conectarBarra(() => { if (!formSucio || confirm('¿Salir sin guardar?')) location.hash = '#/'; });
-  const f = $('#f');
-  let formSucio = false;
-  f.addEventListener('input', () => { formSucio = true; });
+      </section>
+      <div class="guardar-pie todo"><button class="btn grande primario bloque" id="guardar">💾 Guardar</button></div>
+    </form>`, { atras: () => { if (!sucio || confirm('¿Salir sin guardar?')) location.hash = '#/'; } });
+  const f = $('#f', v);
+  f.addEventListener('input', () => { sucio = true; });
   conectarCampos(f);
   const archivos = selectorArchivos($('#archivos'));
   f.onsubmit = async (e) => {
     e.preventDefault();
+    if (!f.tipo.value) { toast('Elija el tipo de apoyo', 'mal'); $('#cats').scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
     const d = leerCampos(f);
-    if (!d.titulo) { toast('Escriba de qué se trata la gestión', 'mal'); f.titulo.focus(); return; }
-    if (!f.tipo.value) { toast('Elija el tipo de gestión', 'mal'); $('#tipos').scrollIntoView({ block: 'center' }); return; }
     $('#guardar').disabled = true;
     try {
       const id = uuid();
       await encolar('gestion', id, { ...d, uuid: id });
       await guardarArchivos(archivos, id);
-      toast(navigator.onLine ? 'Gestión guardada. Enviando…' : 'Guardada en el celular. Se enviará cuando haya internet.');
+      toast(navigator.onLine ? 'Guardado. Enviando…' : 'Guardado en el celular. Se enviará cuando haya internet.');
       location.hash = '#/';
       enviar();
     } catch (err) { toast('No se pudo guardar: ' + err.message, 'mal'); $('#guardar').disabled = false; }
@@ -407,20 +506,17 @@ function formulario() {
 }
 
 async function editar(id) {
-  render(app, html`${barra('Editar gestión', true)}<main><p class="muted">Cargando…</p></main>`);
-  conectarBarra(() => { location.hash = '#/g/' + id; });
+  const v = marco('', 'Editar registro', html`<p class="muted">Cargando…</p>`, { atras: () => { location.hash = '#/g/' + id; } });
   let r;
-  try { r = await llamar('gDetalle', { id }); } catch (e) { return render($('main'), html`<div class="aviso mal">${e.message}</div>`); }
+  try { r = await llamar('gDetalle', { id }); } catch (e) { return render(v, html`<div class="aviso mal">${e.message}</div>`); }
   const g = r.gestion;
-  render($('main'), html`<form id="f" class="tarjeta" novalidate>${campos(g)}
-    <button class="btn grande primario bloque" id="guardar">💾 Guardar cambios</button><p></p>
-    <a class="btn bloque" href="#/g/${g.id}">Cancelar</a></form>`);
+  render(v, html`<form id="f" class="form-pc" novalidate>${campos(g)}
+    <div class="guardar-pie todo dos"><a class="btn grande" href="#/g/${g.id}">Cancelar</a><button class="btn grande primario" id="guardar">💾 Guardar cambios</button></div></form>`);
   const f = $('#f');
   conectarCampos(f);
   f.onsubmit = async (e) => {
     e.preventDefault();
     const d = leerCampos(f);
-    if (!d.titulo) return toast('Escriba de qué se trata la gestión', 'mal');
     $('#guardar').disabled = true;
     try { await llamar('gEditar', { ...d, id: g.id }); toast('Cambios guardados'); location.hash = '#/g/' + g.id; }
     catch (err) { toast(err.code === 'OFFLINE' ? 'Para editar necesita internet' : err.message, 'mal'); $('#guardar').disabled = false; }
@@ -430,103 +526,115 @@ async function editar(id) {
 // ---------- Detalle ----------
 async function detalle(id) {
   if (quitarOyente) { quitarOyente(); quitarOyente = null; }
-  render(app, html`${barra('Gestión', true)}<main id="det"><p class="muted">Cargando…</p></main>`);
-  conectarBarra();
+  const v = marco('', 'Detalle', html`<p class="muted">Cargando…</p>`, { atras: true });
   const c = await cola();
   const local = c.find((x) => x.id === id && x.tipo === 'gestion');
-  if (local) return detalleLocal(local, c);
+  if (local) return detalleLocal(v, local, c);
   let r;
   try { r = await llamar('gDetalle', /^\d+$/.test(id) ? { id } : { uuid: id }); }
   catch (e) {
     const guardado = await kvGet('det:' + id);
-    if (!guardado) return render($('#det'), html`<div class="aviso mal">${e.message}</div><a class="btn bloque" href="#/">Regresar</a>`);
+    if (!guardado) return render(v, html`<div class="aviso mal">${e.message}</div><a class="btn bloque" href="#/">Regresar</a>`);
     r = guardado; toast('Sin internet: mostrando la copia guardada', 'mal');
   }
   if (r.gestion) kvSet('det:' + r.gestion.id, r).catch(() => {});
-  pintarDetalle(r, c);
+  pintarDetalle(v, r, c);
   quitarOyente = alCambiar(async () => {
     const ahora = await cola();
-    if (ahora.length < c.length && !ahora.some((x) => x.gestion_uuid === r.gestion.uuid) && c.some((x) => x.gestion_uuid === r.gestion.uuid)) detalle(id);
+    if (c.some((x) => x.gestion_uuid === r.gestion.uuid) && !ahora.some((x) => x.gestion_uuid === r.gestion.uuid)) detalle(id);
   });
 }
 
-function pintarDetalle(r, c) {
+function pintarDetalle(v, r, c) {
   const g = r.gestion;
+  const t = tipo(g.tipo);
   const pend = c.filter((x) => x.gestion_uuid === g.uuid && x.tipo !== 'gestion');
   const archivosDe = (nota) => r.archivos.filter((a) => (a.nota_uuid || '') === nota);
-  const galeria = (arr) => (arr.length ? html`<div class="g-fotos">${arr.map((a) => html`<button type="button" class="g-foto" data-ver="${a.id}">
-      ${a.mini ? html`<img src="data:image/jpeg;base64,${a.mini}" alt="${a.nombre}">` : html`<span class="g-pdf">📄<small>${a.nombre}</small></span>`}</button>`)}</div>` : '');
-  render($('#det'), html`
-    <div class="tarjeta">
-      <div class="fila"><span class="etq">#${g.id}</span>${estadoEtq(g.estado)}<span class="small muted crece" style="text-align:right">${tipoTxt(g.tipo)}</span></div>
-      <h1 style="margin-top:10px">${g.titulo}</h1>
-      <dl class="g-datos">
-        <dt>📅 Fecha</dt><dd>${fechaTxt(g.fecha)}</dd>
-        ${g.municipio || g.localidad ? html`<dt>📍 Lugar</dt><dd>${[g.localidad, g.municipio].filter(Boolean).join(', ')}${g.seccion ? ` · Secc. ${g.seccion}` : ''}
-          ${g.lat != null ? html`<br><a href="https://maps.google.com/?q=${g.lat},${g.lng}" target="_blank" rel="noopener">Ver en el mapa</a>` : ''}</dd>` : ''}
-        ${g.solicitante || g.telefono ? html`<dt>👤 Solicitante</dt><dd>${g.solicitante}${g.telefono ? html` · <a href="tel:${g.telefono}">${g.telefono}</a>` : ''}</dd>` : ''}
-        ${g.dependencia ? html`<dt>🏛️ Dependencia</dt><dd>${g.dependencia}</dd>` : ''}
-        ${g.beneficiados ? html`<dt>👥 Beneficiados</dt><dd>${num(g.beneficiados)}</dd>` : ''}
-        <dt>✍️ Registró</dt><dd>${g.capturador} · ${fechaTxt(g.creado)}</dd>
-      </dl>
-      ${g.descripcion ? html`<p class="g-desc">${g.descripcion}</p>` : ''}
-      ${galeria(archivosDe(''))}
-      ${pend.some((x) => x.tipo === 'archivo' && !x.datos.nota_uuid) ? html`<p class="small muted">📱 ${pend.filter((x) => x.tipo === 'archivo' && !x.datos.nota_uuid).length} archivo(s) por enviar desde este celular.</p>` : ''}
-      <div class="g-acciones">
-        <button class="btn primario" id="avance">➕ Agregar avance</button>
-        <button class="btn" id="fotos">📷 Agregar fotos</button>
-        ${g.editable ? html`<a class="btn" href="#/editar/${g.id}">✏️ Editar</a>` : ''}
-        <button class="btn" id="compartir">📤 Compartir</button>
-        ${g.borrable ? html`<button class="btn peligro" id="borrar">🗑️ Borrar</button>` : ''}
+  const galeria = (arr) => (arr.length ? html`<div class="fotos">${arr.map((a) => html`<button type="button" class="foto" data-ver="${a.id}">
+      ${a.mini ? html`<img src="data:image/jpeg;base64,${a.mini}" alt="${a.nombre}">` : html`<span class="pdf">📄<small>${a.nombre}</small></span>`}</button>`)}</div>` : '');
+  const dato = (ico, et, valor) => (valor ? html`<div><dt>${ico}</dt><dd><small>${et}</small>${valor}</dd></div>` : '');
+  render(v, html`
+    <section class="det-cab">
+      <div class="fila"><span class="bola-grande">${t[0]}</span><span class="crece"><span class="etq folio">#${g.id}</span> ${estadoEtq(g.estado)}<br><span class="sub small">${t[1]}</span></span></div>
+      <h1>${g.titulo}</h1>
+      <div class="sub">${concepto(g)} · ${fechaTxt(g.fecha)}</div>
+    </section>
+    <div class="det-pc">
+      <div>
+        <section class="card">
+          <dl class="datos">
+            ${dato('📅', 'Fecha', fechaTxt(g.fecha))}
+            ${dato('🎁', 'Qué se dio o se hizo', g.subtipo ? concepto(g) : '')}
+            ${dato('👥', 'Personas beneficiadas', g.beneficiados ? num(g.beneficiados) : '')}
+            ${dato('👤', 'A quién', g.solicitante || g.telefono ? html`${g.solicitante}${g.telefono ? html` · <a href="tel:${g.telefono}">${g.telefono}</a>` : ''}` : '')}
+            ${dato('📍', 'Dónde', g.municipio || g.localidad ? html`${[g.localidad, g.municipio].filter(Boolean).join(', ')}${g.seccion ? ` · Secc. ${g.seccion}` : ''}
+              ${g.lat != null ? html`<br><a href="https://maps.google.com/?q=${g.lat},${g.lng}" target="_blank" rel="noopener">Ver en el mapa</a>` : ''}` : '')}
+            ${dato('🏛️', 'Dependencia o institución', g.dependencia)}
+            ${dato('✍️', 'Registró', `${g.capturador} · ${fechaTxt(g.creado)}`)}
+          </dl>
+          ${g.descripcion ? html`<p class="desc">${g.descripcion}</p>` : ''}
+        </section>
+        <section class="card">
+          <h2>📷 Fotos y documentos</h2>
+          ${archivosDe('').length ? galeria(archivosDe('')) : html`<p class="muted small">Sin fotos todavía.</p>`}
+          ${pend.some((x) => x.tipo === 'archivo' && !x.datos.nota_uuid) ? html`<p class="small muted">📱 ${pend.filter((x) => x.tipo === 'archivo' && !x.datos.nota_uuid).length} archivo(s) por enviar desde este celular.</p>` : ''}
+          <div class="acciones">
+            <button class="btn primario ancho" id="avance">＋ Agregar avance</button>
+            <button class="btn" id="fotos">📷 Agregar fotos</button>
+            <button class="btn" id="compartir">📤 Compartir</button>
+            ${g.editable ? html`<a class="btn" href="#/editar/${g.id}">✏️ Editar</a>` : ''}
+            ${g.borrable ? html`<button class="btn peligro" id="borrar">🗑️ Borrar</button>` : ''}
+          </div>
+        </section>
       </div>
-    </div>
-    <div class="tarjeta">
-      <h2>🕒 Seguimiento</h2>
-      <ol class="g-linea">
-        <li><b>${fechaTxt(g.fecha)}</b> · <span class="muted small">${g.capturador}</span><br>Se registró la gestión.</li>
-        ${r.notas.map((n) => html`<li><b>${fechaTxt(n.fecha)}</b> · <span class="muted small">${n.usuario}</span>${n.estado ? html` → ${estadoEtq(n.estado)}` : ''}
-          ${n.texto ? html`<br><span class="g-desc">${n.texto}</span>` : ''}${galeria(archivosDe(n.uuid))}</li>`)}
-        ${pend.filter((x) => x.tipo === 'nota').map((x) => html`<li class="g-pend"><b>${fechaTxt(x.datos.fecha)}</b> · <span class="etq ambar">Por enviar</span><br>${x.datos.texto}</li>`)}
-      </ol>
+      <section class="card lado">
+        <h2>🕒 Seguimiento</h2>
+        <ol class="linea">
+          <li><span class="punto">✓</span><b>${fechaTxt(g.fecha)}</b> <span class="muted small">· ${g.capturador}</span><div class="burbuja">Se registró: ${concepto(g)}.</div></li>
+          ${r.notas.map((n) => html`<li><span class="punto">•</span><b>${fechaTxt(n.fecha)}</b> <span class="muted small">· ${n.usuario}</span> ${n.estado ? estadoEtq(n.estado) : ''}
+            ${n.texto || archivosDe(n.uuid).length ? html`<div class="burbuja">${n.texto ? html`<span class="desc">${n.texto}</span>` : ''}${galeria(archivosDe(n.uuid))}</div>` : ''}</li>`)}
+          ${pend.filter((x) => x.tipo === 'nota').map((x) => html`<li class="pend"><span class="punto">…</span><b>${fechaTxt(x.datos.fecha)}</b> <span class="etq amb">Por enviar</span><div class="burbuja">${x.datos.texto}</div></li>`)}
+        </ol>
+      </section>
     </div>`);
-  $('#det').querySelectorAll('[data-ver]').forEach((b) => (b.onclick = () => verArchivo(r.archivos.find((a) => String(a.id) === b.dataset.ver), g)));
+  v.querySelectorAll('[data-ver]').forEach((b) => (b.onclick = () => verArchivo(r.archivos.find((a) => String(a.id) === b.dataset.ver), g)));
   $('#avance').onclick = () => dialogoAvance(g);
   $('#fotos').onclick = () => dialogoFotos(g);
   $('#compartir').onclick = () => compartir(g, r.notas);
   const bb = $('#borrar');
   if (bb) bb.onclick = async () => {
-    if (!confirm(`¿Borrar la gestión #${g.id} "${g.titulo}" con todas sus fotos y avances? No se puede deshacer.`)) return;
-    try { await llamar('gBorrar', { id: g.id }); toast('Gestión borrada'); location.hash = '#/'; } catch (e) { toast(e.message, 'mal'); }
+    if (!confirm(`¿Borrar el registro #${g.id} "${g.titulo}" con todas sus fotos y avances? No se puede deshacer.`)) return;
+    try { await llamar('gBorrar', { id: g.id }); toast('Registro borrado'); location.hash = '#/'; } catch (e) { toast(e.message, 'mal'); }
   };
 }
 
-function detalleLocal(x, c) {
-  const d = x.datos;
+function detalleLocal(v, x, c) {
+  const d = x.datos; const t = tipo(d.tipo);
   const arch = c.filter((a) => a.tipo === 'archivo' && a.gestion_uuid === x.id);
   const urls = [];
-  render($('#det'), html`<div class="aviso ambar">📱 Esta gestión está guardada en el celular y ${navigator.onLine ? 'se está enviando.' : 'se enviará cuando haya internet.'}</div>
+  render(v, html`<div class="aviso amb">📱 Este registro está guardado en el celular y ${navigator.onLine ? 'se está enviando.' : 'se enviará cuando haya internet.'}</div>
     ${x.estado === 'error' ? html`<div class="aviso mal"><b>No se pudo enviar:</b> ${x.error}</div>` : ''}
-    <div class="tarjeta">
-      <div class="fila">${estadoEtq(d.estado)}<span class="small muted crece" style="text-align:right">${tipoTxt(d.tipo)}</span></div>
-      <h1 style="margin-top:10px">${d.titulo}</h1>
-      <dl class="g-datos"><dt>📅 Fecha</dt><dd>${fechaTxt(d.fecha)}</dd>
-        ${d.municipio || d.localidad ? html`<dt>📍 Lugar</dt><dd>${[d.localidad, d.municipio].filter(Boolean).join(', ')}</dd>` : ''}
-        ${d.solicitante ? html`<dt>👤 Solicitante</dt><dd>${d.solicitante} ${d.telefono}</dd>` : ''}</dl>
-      ${d.descripcion ? html`<p class="g-desc">${d.descripcion}</p>` : ''}
-      <div class="g-fotos">${arch.map((a) => { const u = a.mini ? URL.createObjectURL(a.mini) : ''; if (u) urls.push(u);
-        return html`<div class="g-foto">${u ? html`<img src="${u}" alt="">` : html`<span class="g-pdf">📄<small>${a.datos.nombre}</small></span>`}</div>`; })}</div>
-      <div class="g-acciones">
-        ${x.estado === 'error' ? html`<button class="btn primario" id="re">🔄 Reintentar</button>` : html`<button class="btn primario" id="re">🔄 Enviar ahora</button>`}
+    <section class="det-cab">
+      <div class="fila"><span class="bola-grande">${t[0]}</span><span class="crece">${estadoEtq(d.estado)}<br><span class="sub small">${t[1]}</span></span></div>
+      <h1>${d.titulo}</h1><div class="sub">${concepto(d)} · ${fechaTxt(d.fecha)}</div>
+    </section>
+    <section class="card">
+      ${d.solicitante || d.localidad || d.municipio ? html`<p>${d.solicitante ? html`👤 ${d.solicitante} ${d.telefono}<br>` : ''}${d.localidad || d.municipio ? html`📍 ${[d.localidad, d.municipio].filter(Boolean).join(', ')}` : ''}</p>` : ''}
+      ${d.descripcion ? html`<p class="desc">${d.descripcion}</p>` : ''}
+      <div class="fotos">${arch.map((a) => { const u = a.mini ? URL.createObjectURL(a.mini) : ''; if (u) urls.push(u);
+        return html`<div class="foto">${u ? html`<img src="${u}" alt="">` : html`<span class="pdf">📄<small>${a.datos.nombre}</small></span>`}</div>`; })}</div>
+      <div class="acciones">
+        <button class="btn primario" id="re">🔄 ${x.estado === 'error' ? 'Reintentar' : 'Enviar ahora'}</button>
         <button class="btn peligro" id="quitar">🗑️ Borrar del celular</button>
       </div>
-    </div>`);
+    </section>`);
   $('#re').onclick = async () => { await reintentar(x.id); detalle(x.id); };
   $('#quitar').onclick = async () => {
-    if (!confirm('¿Borrar esta gestión del celular? No se enviará.')) return;
+    if (!confirm('¿Borrar este registro del celular? No se enviará.')) return;
     for (const a of c.filter((y) => y.id === x.id || y.gestion_uuid === x.id)) await colaDel(a.id);
     location.hash = '#/';
   };
-  quitarOyente = alCambiar(async () => { if (!(await cola()).some((y) => y.id === x.id)) { urls.forEach((u) => URL.revokeObjectURL(u)); location.hash = '#/'; toast('Gestión enviada ✅'); } });
+  quitarOyente = alCambiar(async () => { if (!(await cola()).some((y) => y.id === x.id)) { urls.forEach((u) => URL.revokeObjectURL(u)); location.hash = '#/'; toast('Registro enviado ✅'); } });
 }
 
 async function verArchivo(a, g) {
@@ -538,9 +646,9 @@ async function verArchivo(a, g) {
     const url = URL.createObjectURL(new Blob([bytes], { type: r.tipo }));
     d.addEventListener('close', () => setTimeout(() => URL.revokeObjectURL(url), 60000));
     const c = d.querySelector('.dlg-c');
-    render(c, html`${r.tipo.startsWith('image/') ? html`<img class="g-grande" src="${url}" alt="${a.nombre}">` : html`<p class="centro" style="font-size:3rem;margin:0">📄</p><p class="centro"><b>${a.nombre}</b></p>`}
+    render(c, html`${r.tipo.startsWith('image/') ? html`<img class="foto-grande" src="${url}" alt="${a.nombre}">` : html`<p class="centro" style="font-size:3rem;margin:0">📄</p><p class="centro"><b>${a.nombre}</b></p>`}
       <p class="small muted">${a.nombre} · ${tamTxt(a.tamano)} · subió ${a.usuario}</p>
-      <div class="g-acciones">
+      <div class="acciones">
         <a class="btn primario" href="${url}" download="${a.nombre}">⬇️ Descargar</a>
         ${r.tipo === 'application/pdf' ? html`<a class="btn" href="${url}" target="_blank" rel="noopener">👁️ Abrir</a>` : ''}
         ${a.borrable ? html`<button class="btn peligro" id="quitar-a">🗑️ Quitar</button>` : ''}
@@ -548,7 +656,7 @@ async function verArchivo(a, g) {
       </div>`);
     const q = c.querySelector('#quitar-a');
     if (q) q.onclick = async () => {
-      if (!confirm('¿Quitar este archivo de la gestión?')) return;
+      if (!confirm('¿Quitar este archivo?')) return;
       try { await llamar('gBorrarArchivo', { id: a.id }); d.close(); toast('Archivo quitado'); detalle(String(g.id)); } catch (e) { toast(e.message, 'mal'); }
     };
   } catch (e) {
@@ -560,16 +668,19 @@ function dialogoAvance(g) {
   const d = dialogo(String(html`<h2>Agregar avance</h2>
     <form id="fa">
       <label class="campo"><span>Fecha</span><input type="date" name="fecha" value="${hoy()}" max="${hoy()}" required></label>
-      <label class="campo"><span>¿Qué pasó?</span><textarea name="texto" rows="4" maxlength="3000" placeholder="Ej. Se entregó el oficio en el Ayuntamiento; quedaron de venir el lunes."></textarea></label>
-      <label class="campo"><span>Estado de la gestión</span><select name="estado">${Object.entries(ESTADOS).map(([k, [t]]) => html`<option value="${k}" ${g.estado === k ? 'selected' : ''}>${t}</option>`)}</select></label>
+      <label class="campo"><span>¿Qué pasó?</span><textarea name="texto" rows="4" maxlength="3000" placeholder="Ej. Se entregó la silla de ruedas en su domicilio."></textarea></label>
+      <span class="etiqueta">Estado</span>
+      <div class="segmento" id="est-a">${Object.entries(ESTADOS).map(([k, x]) => html`<button type="button" data-v="${k}" class="${g.estado === k ? 'sel' : ''}">${x[0]}</button>`)}</div>
+      <input type="hidden" name="estado" value="${g.estado}">
       <div id="fa-arch"></div><p></p>
       <button class="btn grande primario bloque">Guardar avance</button><p></p>
-      <button type="button" class="btn bloque" data-cerrar>Cancelar</button>
+      <button type="button" class="btn bloque fantasma" data-cerrar>Cancelar</button>
     </form>`));
+  const f = d.querySelector('#fa');
+  d.querySelector('#est-a').onclick = (e) => { const b = e.target.closest('[data-v]'); if (!b) return; f.estado.value = b.dataset.v; d.querySelectorAll('#est-a button').forEach((x) => x.classList.toggle('sel', x === b)); };
   const archivos = selectorArchivos(d.querySelector('#fa-arch'));
-  d.querySelector('#fa').onsubmit = async (e) => {
+  f.onsubmit = async (e) => {
     e.preventDefault();
-    const f = e.target;
     const texto = f.texto.value.trim();
     if (!texto && f.estado.value === g.estado && !archivos.length) return toast('Escriba qué pasó, cambie el estado o agregue fotos', 'mal');
     const id = uuid();
@@ -583,7 +694,7 @@ function dialogoAvance(g) {
 }
 function dialogoFotos(g) {
   const d = dialogo(String(html`<h2>Agregar fotos o documentos</h2><div id="fx"></div><p></p>
-    <button class="btn grande primario bloque" id="ok">Guardar</button><p></p><button class="btn bloque" data-cerrar>Cancelar</button>`));
+    <button class="btn grande primario bloque" id="ok">Guardar</button><p></p><button class="btn bloque fantasma" data-cerrar>Cancelar</button>`));
   const archivos = selectorArchivos(d.querySelector('#fx'));
   d.querySelector('#ok').onclick = async () => {
     if (!archivos.length) return toast('Elija al menos una foto o documento', 'mal');
@@ -596,11 +707,11 @@ function dialogoFotos(g) {
 }
 
 async function compartir(g, notas) {
-  const txt = [`Gestión #${g.id}: ${g.titulo}`, `${tipoTxt(g.tipo)} · ${ESTADOS[g.estado]?.[0] || ''}`, `Fecha: ${fechaTxt(g.fecha)}`,
+  const txt = [`${tipo(g.tipo)[0]} ${g.titulo}`, `${concepto(g)} · ${ESTADOS[g.estado]?.[0] || ''}`, `Fecha: ${fechaTxt(g.fecha)}`,
+    g.beneficiados ? `Personas beneficiadas: ${g.beneficiados}` : '',
     g.municipio || g.localidad ? `Lugar: ${[g.localidad, g.municipio].filter(Boolean).join(', ')}` : '',
-    g.dependencia ? `Dependencia: ${g.dependencia}` : '', g.descripcion || '',
-    ...(notas || []).map((n) => `• ${fechaTxt(n.fecha)}: ${n.texto}${n.estado ? ' (' + (ESTADOS[n.estado]?.[0] || '') + ')' : ''}`),
-    g.lat != null ? `Mapa: https://maps.google.com/?q=${g.lat},${g.lng}` : '', '— Movimiento Independiente del Sombrero'].filter(Boolean).join('\n');
+    g.descripcion || '', ...(notas || []).map((n) => `• ${fechaTxt(n.fecha)}: ${n.texto}${n.estado ? ' (' + (ESTADOS[n.estado]?.[0] || '') + ')' : ''}`),
+    '— Movimiento Independiente del Sombrero 🤠'].filter(Boolean).join('\n');
   try {
     if (navigator.share) await navigator.share({ title: g.titulo, text: txt });
     else { await navigator.clipboard.writeText(txt); toast('Copiado: péguelo en WhatsApp'); }
@@ -609,25 +720,20 @@ async function compartir(g, notas) {
 
 // ---------- Resumen y Excel ----------
 async function resumen() {
-  render(app, html`${barra('Resumen', true)}
-    <main>
-      <form class="tarjeta" id="fr">
-        <div class="grid2">
-          <label class="campo"><span>Desde</span><input type="date" name="desde"></label>
-          <label class="campo"><span>Hasta</span><input type="date" name="hasta"></label>
-        </div>
-        <div class="grid2">
-          <label class="campo"><span>Tipo</span><select name="tipo"><option value="">Todos</option>${Object.entries(TIPOS).map(([k, [i, t]]) => html`<option value="${k}">${i} ${t}</option>`)}</select></label>
-          <label class="campo"><span>Municipio</span><input type="text" name="municipio" list="lista-mun2" autocomplete="off" placeholder="Todos"></label>
-        </div>
-        <datalist id="lista-mun2">${ctx.municipios.map((m) => html`<option value="${m}">`)}</datalist>
-        ${JEFES.includes(ctx.user.rol) ? html`<label class="permiso"><input type="checkbox" name="mias"><span>Solo las que yo registré</span></label>` : ''}
-        <div class="g-acciones"><button class="btn primario">Ver resumen</button><button type="button" class="btn exito" id="excel">⬇️ Descargar Excel</button></div>
-      </form>
-      <div id="res"><p class="muted">Cargando…</p></div>
-    </main>`);
-  conectarBarra();
-  const f = $('#fr');
+  const v = marco('resumen', 'Resumen', html`
+    <form class="card" id="fr">
+      <div class="filtros-pc">
+        <label class="campo"><span>Desde</span><input type="date" name="desde"></label>
+        <label class="campo"><span>Hasta</span><input type="date" name="hasta"></label>
+        <label class="campo"><span>Tipo</span><select name="tipo"><option value="">Todos</option>${Object.entries(TIPOS).map(([k, x]) => html`<option value="${k}">${x[0]} ${x[1]}</option>`)}</select></label>
+        <label class="campo"><span>Municipio</span><input type="text" name="municipio" list="lista-mun2" autocomplete="off" placeholder="Todos"></label>
+        <div class="campo dos" style="gap:8px"><button class="btn primario">Ver</button><button type="button" class="btn oro" id="excel">⬇️ Excel</button></div>
+      </div>
+      <datalist id="lista-mun2">${ctx.municipios.map((m) => html`<option value="${m}">`)}</datalist>
+      ${JEFES.includes(ctx.user.rol) ? html`<label class="permiso" style="margin:0"><input type="checkbox" name="mias"><span>Solo los que yo registré</span></label>` : ''}
+    </form>
+    <div id="res"><p class="muted">Cargando…</p></div>`);
+  const f = $('#fr', v);
   const filtro = () => ({ desde: f.desde.value, hasta: f.hasta.value, tipo: f.tipo.value, municipio: f.municipio.value.trim(), mias: f.mias?.checked ? 1 : '' });
   const cargar = async () => {
     render($('#res'), html`<p class="muted">Cargando…</p>`);
@@ -639,25 +745,28 @@ async function resumen() {
   cargar();
 }
 function pintarResumen(r) {
-  const tabla = (titulo, filas, nombre) => {
-    if (!filas.length) return '';
+  const tabla = (titulo, filas, nombre, extra) => {
+    if (!filas || !filas.length) return '';
     const max = Math.max(...filas.map((x) => x.n), 1);
-    return html`<div class="tarjeta"><h2>${titulo}</h2><ul class="g-barras">${filas.map((x) => html`<li><span class="crece">${nombre(x.k)}</span><b>${num(x.n)}</b>
-      <div class="barra" style="grid-column:1/-1"><i style="width:${Math.round((x.n / max) * 100)}%"></i></div></li>`)}</ul></div>`;
+    return html`<section class="card"><h2>${titulo}</h2><ul class="barras">${filas.map((x) => html`<li><span>${nombre(x.k)}</span><b>${num(x.n)}${extra ? extra(x) : ''}</b>
+      <div class="barra"><i style="width:${Math.max(3, Math.round((x.n / max) * 100))}%"></i></div></li>`)}</ul></section>`;
   };
   const mesTxt = (k) => { const [a, m] = String(k || '').split('-'); return a && m ? new Date(Number(a), Number(m) - 1, 15).toLocaleDateString('es-MX', { month: 'long', year: 'numeric' }) : 'Sin fecha'; };
   render($('#res'), html`
     <div class="kpis">
-      <div class="kpi"><div class="v">${num(r.total)}</div><div class="l">Gestiones</div></div>
-      <div class="kpi"><div class="v">${num(r.este_mes)}</div><div class="l">Este mes</div></div>
-      <div class="kpi"><div class="v">${num(r.beneficiados)}</div><div class="l">Personas beneficiadas</div></div>
-      <div class="kpi"><div class="v">${num(r.archivos)}</div><div class="l">Fotos y documentos</div></div>
+      <div class="kpi"><b>${num(r.total)}</b><span>Apoyos y gestiones</span></div>
+      <div class="kpi"><b>${num(r.este_mes)}</b><span>Este mes</span></div>
+      <div class="kpi"><b>${num(r.beneficiados)}</b><span>Personas beneficiadas</span></div>
+      <div class="kpi"><b>${num(r.archivos)}</b><span>Fotos y documentos</span></div>
     </div>
-    ${tabla('Por estado', r.por_estado, (k) => (ESTADOS[k] || [k])[0])}
-    ${tabla('Por tipo', r.por_tipo, (k) => tipoTxt(k))}
-    ${tabla('Por mes', r.por_mes, mesTxt)}
-    ${tabla('Por municipio', r.por_municipio, (k) => k || 'Sin municipio')}
-    ${tabla('Por persona que registró', r.por_persona || [], (k) => k)}`);
+    <div class="resumen-cols">
+      ${tabla('Por tipo de apoyo', r.por_tipo, (k) => `${tipo(k)[0]} ${tipo(k)[1]}`)}
+      ${tabla('Lo más entregado', r.por_concepto, (k) => k, (x) => (x.c > x.n ? html` <span class="small muted">(${num(x.c)} pzas.)</span>` : ''))}
+      ${tabla('Por estado', r.por_estado, (k) => (ESTADOS[k] || [k])[0])}
+      ${tabla('Por mes', r.por_mes, mesTxt)}
+      ${tabla('Por municipio', r.por_municipio, (k) => k || 'Sin municipio')}
+      ${tabla('Por persona que registró', r.por_persona, (k) => k)}
+    </div>`);
 }
 
 let excelP = null;
@@ -678,26 +787,27 @@ async function descargarExcel(filtro) {
     do { const r = await llamar('gExportar', { ...filtro, tras }, 120000); filas.push(...r.filas); tras = r.sig; } while (tras);
     const ExcelJS = await cargarExcelJS();
     const wb = new ExcelJS.Workbook();
-    const ws = wb.addWorksheet('Gestiones', { views: [{ state: 'frozen', ySplit: 1 }] });
-    const cols = [['Folio', 8], ['Fecha', 12], ['Gestión', 40], ['Tipo', 22], ['Estado', 12], ['Solicitante', 26], ['Teléfono', 13], ['Municipio', 20], ['Localidad / colonia', 26],
-      ['Sección', 8], ['Distrito local', 8], ['Dependencia', 28], ['Descripción', 50], ['Beneficiados', 10], ['Seguimiento', 60], ['Fotos/documentos', 10], ['Mapa', 30], ['Registró', 16], ['Registrado el', 20]];
+    const ws = wb.addWorksheet('Apoyos y gestiones', { views: [{ state: 'frozen', ySplit: 1 }] });
+    const cols = [['Folio', 8], ['Fecha', 12], ['Título', 40], ['Tipo', 24], ['Concepto', 26], ['Cantidad', 10], ['Estado', 18], ['A quién', 26], ['Teléfono', 13], ['Municipio', 20],
+      ['Localidad / colonia', 26], ['Sección', 8], ['Distrito local', 8], ['Dependencia', 28], ['Descripción', 50], ['Beneficiados', 12], ['Seguimiento', 60], ['Fotos/documentos', 10],
+      ['Mapa', 30], ['Registró', 16], ['Registrado el', 20]];
     ws.columns = cols.map(([header, width]) => ({ header, width }));
     ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD1106F' } };
+    ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF6D0C45' } };
     for (const x of filas) {
-      x[3] = (TIPOS[x[3]] || TIPOS.otro)[1]; x[4] = (ESTADOS[x[4]] || [x[4]])[0];
-      const row = ws.addRow(x.map((v) => (typeof v === 'string' && /^[=+\-@]/.test(v) ? "'" + v : v)));
+      x[3] = tipo(x[3])[1]; x[6] = (ESTADOS[x[6]] || [x[6]])[0];
+      const row = ws.addRow(x.map((val) => (typeof val === 'string' && /^[=+\-@]/.test(val) ? "'" + val : val)));
       row.alignment = { vertical: 'top', wrapText: true };
     }
     const buf = await wb.xlsx.writeBuffer();
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-    a.download = `gestiones-mis-${hoy()}.xlsx`;
+    a.download = `apoyos-mis-${hoy()}.xlsx`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-    toast(`Excel listo: ${filas.length} gestiones`);
+    toast(`Excel listo: ${filas.length} registros`);
   } catch (e) { toast(e.code === 'OFFLINE' ? 'Para descargar el Excel necesita internet' : e.message, 'mal'); }
-  b.disabled = false; b.textContent = '⬇️ Descargar Excel';
+  b.disabled = false; b.textContent = '⬇️ Excel';
 }
 
 // ---------- Arranque ----------
@@ -706,8 +816,7 @@ async function descargarExcel(filtro) {
   ctx.user = await kvGet('user');
   ctx.municipios = (await kvGet('municipios')) || [];
   if (!ctx.user || !(await kvGet('token'))) {
-    // Aprovecha la sesión de la app de Estructura en este mismo celular
-    const s = await sesionDeEstructura();
+    const s = await sesionDeEstructura(); // aprovecha la sesión de la app de Estructura en este celular
     if (s && s.user) { await setToken(s.token); ctx.user = s.user; await kvSet('user', s.user); } else return pantallaLogin();
   }
   if (navigator.onLine) {

@@ -1,10 +1,10 @@
 // Service worker de Gestiones: permite abrir la app y registrar sin internet.
 // Los datos no se guardan aquí (van al servidor o a la memoria del celular).
-const VERSION = 'g1';
+const VERSION = 'g2';
 const SHELL = `gestiones-${VERSION}`;
 const ARCHIVOS = [
   './', 'index.html', 'gestiones.css', 'app.js', 'datos.js', 'fotos.js', 'manifest.webmanifest',
-  '../app.css', '../ui.js', '../compromiso.js', '../logo-mis.png', '../sombrero.png', '../icon-192.png',
+  '../ui.js', '../compromiso.js', '../logo-mis.png', '../sombrero.png', '../icon-192.png',
 ];
 
 self.addEventListener('install', (e) => {
