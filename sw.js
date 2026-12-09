@@ -1,6 +1,6 @@
 // Service worker: permite abrir la app y capturar sin internet.
 // Los datos nunca pasan por aquí: van directo a Google (otro dominio) y no se guardan en caché.
-const VERSION = 'c13';
+const VERSION = 'c14';
 const SHELL = `shell-${VERSION}`;
 const VENDOR = 'vendor-v2';
 const ARCHIVOS = [
@@ -35,6 +35,7 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  if (url.pathname.startsWith('/gestiones')) return; // la app de Gestiones tiene su propio service worker
 
   if (/(tesseract|worker)\.min\.js$|\.wasm\.js$|traineddata\.gz$|exceljs\.min\.js$/.test(url.pathname)) {
     const clave = url.origin + url.pathname;

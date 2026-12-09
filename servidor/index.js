@@ -2,6 +2,7 @@
 // - Los datos (usuarios, registros, casillas, panel) viven en una base SQLite dentro de un Durable Object: rápido y consistente.
 // - Google (Apps Script) conserva los expedientes con fotos de INE y una copia de cada registro en la Hoja (se envía en segundo plano).
 import { DurableObject } from 'cloudflare:workers';
+import { metodosGestiones } from './gestiones.js';
 
 const cabeceras = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
   'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'", 'Referrer-Policy': 'no-referrer' };
@@ -195,6 +196,7 @@ CREATE INDEX IF NOT EXISTS ix_agg_zona ON agg_seccion(distrito, municipio);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 `);
     this.tablaCarga();
+    this.tablasGestiones();
     // Ajustes para gastar menos del plan gratis (una sola vez): índices que no hacen falta y fotos dentro de la tarea
     this.sql.exec('DROP INDEX IF EXISTS ix_reg_cas; DROP INDEX IF EXISTS ix_reg_df; DROP INDEX IF EXISTS ix_tareas; DROP INDEX IF EXISTS ix_tareas_uuid;');
     const cols = this.sql.exec('PRAGMA table_info(tareas)').toArray().map((c) => c.name);
@@ -267,6 +269,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       // Frente y reverso se leen al mismo tiempo (la mitad de espera)
       leerINE: { f: async (u, d) => { this.validarImagen(d.frente, true); this.validarImagen(d.reverso, false); const [a, b] = await Promise.all([this.leerGoogle(d.frente), d.reverso ? this.leerGoogle(d.reverso) : { frente: '' }]); return { frente: a.frente || '', reverso: b.frente || '' }; } },
       pendientesGoogle: { roles: ['admin'], f: () => ({ pendientes: this.uno('SELECT COUNT(*) n FROM tareas').n }) },
+      // App de Gestiones (gestiones/)
+      ...this.accionesGestiones(),
     };
   }
 
@@ -1291,3 +1295,6 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     throw fallo(404, 'Acción desconocida');
   }
 }
+
+// Gestiones: métodos en servidor/gestiones.js
+Object.assign(Base.prototype, metodosGestiones);

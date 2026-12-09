@@ -52,6 +52,7 @@ function menu() {
     <h2>Menú</h2>
     <p class="muted small">${ctx.user.username} · ${zonaTxt(ctx.user)}</p>
     <button class="btn bloque" data-a="sync">🔄 Enviar registros pendientes ahora</button><p></p>
+    <a class="btn bloque" href="gestiones/">📋 App de Gestiones</a><p></p>
     <button class="btn bloque" data-a="pass">🔑 Cambiar contraseña</button><p></p>
     <button class="btn bloque" data-a="ayuda">❓ ¿Cómo se usa?</button><p></p>
     <button class="btn bloque peligro" data-a="salir">Cerrar sesión</button><p></p>
