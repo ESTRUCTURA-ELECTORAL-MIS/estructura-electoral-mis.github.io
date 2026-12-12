@@ -533,7 +533,7 @@ const tamTxt = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max
 
 ;
 // VERSIÓN DE PRUEBA: simula el servidor dentro del navegador. Los datos se quedan solo en este dispositivo.
-const CLAVE = 'gestiones-demo-v2';
+const CLAVE = 'gestiones-demo-v3';
 const mem = { kv: {}, cola: [] };
 let db = null;
 const hoyD = (n = 0) => { const d = new Date(Date.now() - n * 86400000); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
@@ -545,7 +545,7 @@ function cargarDB() {
 }
 function guardarDB() { try { localStorage.setItem(CLAVE, JSON.stringify(db)); } catch { /* sin espacio: queda en memoria */ } }
 function semilla() {
-  const d = { sig: 1, sigA: 1, sigU: 3, gestiones: [], notas: [], archivos: [], usuarios: [{ id: 2, usuario: 'maria.gomez', nombre: 'María Gómez (gestora)', telefono: '4521234567', municipio: 'URUAPAN', activo: true, ultimo_acceso: new Date().toISOString() }] };
+  const d = { sig: 1, sigA: 1, sigU: 3, gestiones: [], notas: [], archivos: [], usuarios: [{ id: 2, pass: 'maria1234', usuario: 'maria.gomez', nombre: 'María Gómez (gestora)', telefono: '4521234567', municipio: 'URUAPAN', activo: true, ultimo_acceso: new Date().toISOString() }] };
   const ej = [
     ['salud', 'Silla de ruedas', 1, 1, 'Don José Ramírez', 'URUAPAN', 'Col. San Rafael', 'resuelta', 2, 'Se entregó silla de ruedas en su domicilio. Tiene movilidad reducida desde hace 2 años.'],
     ['salud', 'Aparato auditivo', 2, 2, 'Familia Hernández', 'URUAPAN', 'Col. Revolución', 'resuelta', 5, 'Aparatos auditivos para dos adultos mayores.'],
@@ -566,13 +566,16 @@ function semilla() {
   d.gestiones[3].notas = 1;
   return d;
 }
-const yoNombre = () => (mem.kv.user && mem.kv.user.nombre) || USUARIO.nombre;
-function quien(d) { const id = Number(d.gestor_id) || 1; if (id === 1) return { id: 1, nombre: yoNombre() }; const x = db.usuarios.find((y) => y.id === id); return { id, nombre: x ? x.nombre : yoNombre() }; }
+const actual = () => mem.kv.user || USUARIO;
+const esGestor = () => actual().rol === 'gestor';
+const yoNombre = () => actual().nombre || USUARIO.nombre;
+function quien(d) { if (esGestor()) return { id: actual().id, nombre: actual().nombre }; const id = Number(d.gestor_id) || 1; if (id === 1) return { id: 1, nombre: yoNombre() }; const x = db.usuarios.find((y) => y.id === id); return { id, nombre: x ? x.nombre : yoNombre() }; }
 const fallo = (status, msg, code) => { const e = new Error(msg); e.status = status; e.code = code; throw e; };
 const publica = (g) => ({ ...g, mia: true, editable: true, borrable: true });
 const miniDe = (g) => { const a = db.archivos.find((x) => x.id === g.portada); return a ? a.mini : ''; };
 function filtrar(q) {
   let l = db.gestiones.slice().sort((a, b) => b.id - a.id);
+  if (esGestor()) l = l.filter((g) => g.gestor_id === actual().id);
   if (q.estado) l = l.filter((g) => g.estado === q.estado);
   if (q.gestor_id) l = l.filter((g) => String(g.gestor_id) === String(q.gestor_id));
   if (q.tipo) l = l.filter((g) => g.tipo === q.tipo);
@@ -597,8 +600,19 @@ async function servidor(accion, d) {
   cargarDB();
   await new Promise((r) => setTimeout(r, 150));
   switch (accion) {
-    case 'login': if (!d.username || !d.password) fallo(400, 'Escriba cualquier usuario y contraseña'); return { token: 'demo', user: { ...USUARIO, nombre: d.username } };
-    case 'me': return { user: { ...USUARIO, nombre: mem.kv.user?.nombre || USUARIO.nombre } };
+    case 'login': {
+      const usuario = String(d.username || '').trim().toLowerCase();
+      if (!usuario || !d.password) fallo(400, 'Escriba un usuario y una contraseña (en la prueba sirve cualquiera, por ejemplo: prueba / 1234)');
+      const g = (db.usuarios || []).find((x) => x.usuario === usuario);
+      if (g) {
+        if (!g.activo) fallo(401, 'Este gestor está desactivado');
+        if (g.pass !== d.password) fallo(401, `Contraseña incorrecta para el gestor "${g.usuario}". En la prueba use la contraseña que le mostró la app al darle usuario${g.usuario === 'maria.gomez' ? ' (para maria.gomez es: maria1234)' : ''}, o entre con cualquier otro usuario como administrador.`);
+        g.ultimo_acceso = new Date().toISOString(); guardarDB();
+        return { token: 'demo', user: { id: g.id, username: g.usuario, nombre: g.nombre, rol: 'gestor', municipio: g.municipio, acepto_compromiso: true, debe_cambiar_pass: false } };
+      }
+      return { token: 'demo', user: { ...USUARIO, username: usuario, nombre: d.username.trim() } };
+    }
+    case 'me': return { user: actual() };
     case 'compromiso': case 'password': return { token: 'demo', user: USUARIO };
     case 'gInicio': return { user: mem.kv.user || USUARIO, municipios: MUNICIPIOS };
     case 'gGuardar': {
@@ -636,16 +650,17 @@ async function servidor(accion, d) {
         por_mes: contar(l.map((g) => ({ ...g, mes: g.fecha.slice(0, 7) })), 'mes').sort((a, b) => (a.k < b.k ? 1 : -1)), por_persona: contar(l, 'gestor') }; }
     case 'gExportar': return { filas: filtrar(d).map((g) => [g.id, g.fecha, g.titulo, g.tipo, g.subtipo, g.cantidad || '', g.estado, g.solicitante, g.telefono, g.municipio, g.localidad, g.seccion || '', '',
       g.dependencia, g.descripcion, g.beneficiados, db.notas.filter((n) => n.gestion_id === g.id).map((n) => `${n.fecha}: ${n.texto}`).join('\n'), g.archivos, g.lat != null ? `https://maps.google.com/?q=${g.lat},${g.lng}` : '', g.gestor, g.capturador, g.creado]), sig: 0 };
-    case 'gPersonas': return { lista: [{ id: 1, nombre: yoNombre(), rol: 'admin' }, ...db.usuarios.filter((x) => x.activo).map((x) => ({ id: x.id, nombre: x.nombre, rol: 'gestor' }))] };
+    case 'gPersonas': if (esGestor()) return { lista: [{ id: actual().id, nombre: actual().nombre, rol: 'gestor' }] }; return { lista: [{ id: 1, nombre: yoNombre(), rol: 'admin' }, ...db.usuarios.filter((x) => x.activo).map((x) => ({ id: x.id, nombre: x.nombre, rol: 'gestor' }))] };
     case 'gGestores': return { lista: (db.usuarios || []).map((x) => ({ ...x, gestiones: db.gestiones.filter((g) => g.gestor_id === x.id).length,
       ultima: db.gestiones.filter((g) => g.gestor_id === x.id).map((g) => g.fecha).sort().pop() || '' })) };
     case 'gCrearGestor': { const u = String(d.username || '').toLowerCase(); if (!/^[a-z0-9._-]{3,40}$/.test(u)) fallo(400, 'Usuario inválido (solo letras, números o punto)');
       if (db.usuarios.some((x) => x.usuario === u)) fallo(409, `El usuario "${u}" ya existe; elija otro`); if ((d.nombre || '').length < 3) fallo(400, 'Escriba el nombre completo');
-      db.usuarios.push({ id: db.sigU++, usuario: u, nombre: d.nombre, telefono: d.telefono || '', municipio: d.municipio || '', activo: true, ultimo_acceso: '' }); guardarDB();
-      return { username: u, password: Math.random().toString(36).slice(2, 12) }; }
+      const pass = Math.random().toString(36).slice(2, 10);
+      db.usuarios.push({ id: db.sigU++, pass, usuario: u, nombre: d.nombre, telefono: d.telefono || '', municipio: d.municipio || '', activo: true, ultimo_acceso: '' }); guardarDB();
+      return { username: u, password: pass }; }
     case 'gEditarGestor': { const x = db.usuarios.find((y) => y.id === Number(d.id)); if (d.nombre !== undefined) { x.nombre = d.nombre; db.gestiones.forEach((g) => { if (g.gestor_id === x.id) g.gestor = d.nombre; }); }
       if (d.telefono !== undefined) x.telefono = d.telefono; if (d.municipio !== undefined) x.municipio = d.municipio; if (d.activo !== undefined) x.activo = !!d.activo; guardarDB(); return {}; }
-    case 'gResetGestor': { const x = db.usuarios.find((y) => y.id === Number(d.id)); x.activo = true; guardarDB(); return { username: x.usuario, password: Math.random().toString(36).slice(2, 12) }; }
+    case 'gResetGestor': { const x = db.usuarios.find((y) => y.id === Number(d.id)); x.activo = true; x.pass = Math.random().toString(36).slice(2, 10); guardarDB(); return { username: x.usuario, password: x.pass }; }
     default: fallo(404, 'Acción desconocida');
   }
 }
@@ -847,7 +862,7 @@ function pantallaLogin() {
     <div class="der">
       <form id="f">
         <h2>Entrar</h2>
-        <div class="aviso amb small"><b>Versión de prueba:</b> escriba cualquier usuario y contraseña. Lo que registre se guarda solo en este dispositivo.</div>
+        <div class="aviso amb small"><b>Versión de prueba:</b> entre con <b>cualquier</b> usuario y contraseña (por ejemplo <b>prueba</b> / <b>1234</b>) y entrará como administrador. Para probar como gestor: <b>maria.gomez</b> / <b>maria1234</b>, o los datos que le dé la app al crear un gestor. Lo que registre se guarda solo en este dispositivo.</div>
         <label class="campo"><span>Usuario</span><input type="text" name="u" autocomplete="username" autocapitalize="none" required></label>
         <label class="campo"><span>Contraseña</span><input type="password" name="p" autocomplete="current-password" required></label>
         <button class="btn grande primario bloque">Entrar</button>
@@ -1450,7 +1465,7 @@ function credenciales(r, nombre, titulo) {
   const txt = `Hola ${nombre || ''} 👋\nYa tienes acceso a la app de Gestiones del MIS 🤠\n\nEntra aquí: ${enlace}\nUsuario: ${r.username}\nContraseña temporal: ${r.password}\n\nAl entrar te pedirá crear tu propia contraseña. Agrégala a tu pantalla de inicio para usarla como app.`;
   const d = dialogo(String(html`<h2>${titulo}</h2>
     <div class="credencial"><div><small>Usuario</small><b>${r.username}</b></div><div><small>Contraseña temporal</small><b>${r.password}</b></div></div>
-    <p class="small muted">Mándeselos al gestor. Al entrar, la app le pedirá crear su propia contraseña. Esta contraseña no se vuelve a mostrar.</p>
+    <p class="aviso amb small" style="margin-bottom:8px">Versión de prueba: estos datos solo sirven <b>dentro de este archivo de prueba</b> (cierre sesión en el menú y entre con ellos). Todavía no sirven en la página real.</p><p class="small muted">Mándeselos al gestor. Al entrar, la app le pedirá crear su propia contraseña. Esta contraseña no se vuelve a mostrar.</p>
     <div class="menu-lista">
       <a class="btn primario bloque" href="https://wa.me/?text=${encodeURIComponent(txt)}" target="_blank" rel="noopener">💬 Mandar por WhatsApp</a>
       <button class="btn bloque" id="copiar">📋 Copiar datos</button>
