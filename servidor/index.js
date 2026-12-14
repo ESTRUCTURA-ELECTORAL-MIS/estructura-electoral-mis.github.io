@@ -34,6 +34,8 @@ const RE_CURP = /^[A-Z][AEIOUX][A-Z]{2}\d{6}[HMX][A-Z]{2}[B-DF-HJ-NP-TV-Z]{3}[A-
 const PROCESOS = { 2024: 'Proceso Local 2023-2024', 2025: 'Elección Judicial 2025', 2027: 'Proceso Electoral 2026-2027' };
 const DIAS_SESION = 30;
 const DIAS_SESION_JEFES = 7; // administradores y coordinadores: ven datos de mucha gente
+const LIMITE_GOOGLE = 20;     // llamadas a Google a la vez (Google acepta ~30 por cuenta; se deja margen)
+const ESPERA_LECTURA = 20000; // si en 20 s no hay turno con Google, el celular lee la INE con su propio lector
 const MAX_FALLOS_IP = 40;    // intentos fallidos por dirección de internet en 15 min (muchos celulares comparten dirección)
 const MX_OFFSET = 6 * 3600 * 1000; // Michoacán: UTC-6 todo el año
 
@@ -111,6 +113,7 @@ export class Base extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.memo = {};
+    this.gActivos = 0; this.gColaLeer = []; this.gColaFondo = [];
     ctx.blockConcurrencyWhile(async () => this.crearTablas());
   }
 
@@ -796,7 +799,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const lado = d.lado === 'reverso' ? 'reverso' : 'frente';
     const id = lado === 'frente' ? r.foto_frente : r.foto_reverso;
     this.bitacora(u, 'ver_foto', `folio ${r.folio} ${lado}`);
-    if (id) return this.google('int_foto', { id });
+    if (id) return this.google('int_foto', { id }, null, true, ESPERA_LECTURA);
     // Todavía no llega a Google: se muestra la que está esperando envío
     const b = this.fotoDeTarea(r.uuid, lado);
     if (!b) throw fallo(404, 'Sin foto');
@@ -1127,7 +1130,25 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   }
 
   // ------------------------------------------------------------------ Google (expedientes y copia en la Hoja), en segundo plano
-  async google(accion, datos, url) {
+  // Turno para hablar con Google: Google atiende ~30 llamadas a la vez por cuenta y rechaza las demás.
+  // Aquí se forman en fila (máximo LIMITE_GOOGLE a la vez); las lecturas de INE (alguien esperando) pasan antes que los envíos a la Hoja.
+  turnoGoogle(prioridad, espera) {
+    if (this.gActivos < LIMITE_GOOGLE) { this.gActivos++; return Promise.resolve(); }
+    return new Promise((ok, no) => {
+      const cola = prioridad ? this.gColaLeer : this.gColaFondo, yo = { ok, t: null };
+      if (espera) yo.t = setTimeout(() => { const i = cola.indexOf(yo); if (i >= 0) cola.splice(i, 1); no(fallo(503, 'Google está ocupado; se lee en el celular')); }, espera);
+      cola.push(yo);
+    });
+  }
+  soltarGoogle() {
+    const sig = this.gColaLeer.shift() || this.gColaFondo.shift();
+    if (sig) { if (sig.t) clearTimeout(sig.t); sig.ok(); } else this.gActivos = Math.max(0, this.gActivos - 1);
+  }
+  async google(accion, datos, url, prioridad = false, espera = 0) {
+    await this.turnoGoogle(prioridad, espera);
+    try { return await this.googleDirecto(accion, datos, url); } finally { this.soltarGoogle(); }
+  }
+  async googleDirecto(accion, datos, url) {
     let r;
     try {
       r = await fetch(url || this.env.GOOGLE_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -1141,10 +1162,11 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   }
   // Lector de Google con un reintento: con mucha gente a la vez Google puede rechazar por un momento ("demasiadas a la vez")
   async leerGoogle(b64) {
-    try { return await this.google('int_leerINE', { frente: b64, reverso: '' }); } catch (e) {
-      if (e.status && e.status < 500 && e.status !== 429) throw e;
+    const t0 = Date.now();
+    try { return await this.google('int_leerINE', { frente: b64, reverso: '' }, null, true, ESPERA_LECTURA); } catch (e) {
+      if ((e.status && e.status < 500 && e.status !== 429) || e.status === 503 && /ocupado/.test(e.message)) throw e;
       await new Promise((r) => setTimeout(r, 700 + Math.random() * 1500));
-      return this.google('int_leerINE', { frente: b64, reverso: '' });
+      return this.google('int_leerINE', { frente: b64, reverso: '' }, null, true, Math.max(1000, ESPERA_LECTURA - (Date.now() - t0)));
     }
   }
   filaGoogle(r) {
@@ -1200,6 +1222,9 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
         const r = this.uno('SELECT r.*, s.df_nombre FROM registros r LEFT JOIN secciones s ON s.seccion = r.seccion WHERE r.uuid = ?', t.uuid);
         if (r) {
           if (t.tipo === 'guardar') {
+            // Se apunta ANTES de mandar: si el servidor se reinicia a media entrega, el siguiente intento ya no va como "nuevo"
+            // (Google busca el renglón y lo actualiza en lugar de agregar otro: nunca queda repetido en la Hoja)
+            if (t.intentos === 0) this.run('UPDATE tareas SET intentos = 1 WHERE id = ?', t.id);
             const res = await this.google('int_guardar', { r: this.filaGoogle(r), nuevo: t.intentos === 0 && !r.carpeta,
               frente: r.carpeta ? '' : (this.fotoDeTarea(t.uuid, 'frente', t.id) || d.frente || ''), reverso: r.carpeta ? '' : (this.fotoDeTarea(t.uuid, 'reverso', t.id) || d.reverso || '') });
             // El expediente se apunta aunque la Hoja haya fallado: así el reintento ya no lo vuelve a crear
