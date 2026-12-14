@@ -1,6 +1,6 @@
 // Gestiones del MIS — registro de todos los apoyos y gestiones (salud, asesorías jurídicas, mesitas de atención, cenas,
 // siniestros, despensas, etc.) con fecha, lugar, beneficiarios, avances, fotos y documentos. Funciona sin internet.
-// Celular: barra inferior con botón central. PC: menú lateral.
+// Celular: barra inferior flotante con botón central. PC: barra superior.
 import { html, raw, render, $, toast, num, dialogo, uuid } from '../ui.js';
 import { COMPROMISO } from '../compromiso.js';
 import { llamar, cargarToken, setToken, kvGet, kvSet, cola, colaDel, borrarTodo, encolar, enviar, reintentar, iniciarEnvio, alCambiar, sesionDeEstructura } from './datos.js';
@@ -53,40 +53,49 @@ window.addEventListener('sesion-vencida', async () => {
   pantallaLogin();
 });
 
+// Íconos de trazo para la navegación
+const svg = (d) => raw(`<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`);
+const ICO = {
+  inicio: svg('<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M10 20v-6h4v6"/>'),
+  resumen: svg('<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2"/>'),
+  gestores: svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.3-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.8a3.3 3.3 0 0 1 0 6.4"/><path d="M18.5 14.8c1.6.8 2.6 2.5 3 5.2"/>'),
+  ayuda: svg('<circle cx="12" cy="12" r="9.5"/><path d="M9.3 9.2a2.8 2.8 0 0 1 5.4 1c0 1.9-2.7 2.4-2.7 4"/><path d="M12 17.6h.01"/>'),
+  mas: svg('<path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h10"/>'),
+};
+
 // ---------- Armazón: menú lateral (PC), cabecera y barra inferior (celular) ----------
 function marco(activo, titulo, contenido, { atras } = {}) {
   const u = ctx.user;
   const enLinea = navigator.onLine;
-  render(app, html`<div class="shell">
-    <aside class="lateral">
-      <div class="logo-l"><img src="../logo-mis.png" alt="Movimiento Independiente del Sombrero"></div>
-      <div class="app-n">Gestiones del MIS<small>Apoyos y gestiones a la ciudadanía</small></div>
-      <a href="#/nueva" class="nueva-l">＋ Registrar apoyo</a>
-      <a href="#/" class="${activo === 'inicio' ? 'sel' : ''}">🏠 Inicio</a>
-      <a href="#/resumen" class="${activo === 'resumen' ? 'sel' : ''}">📊 Resumen y Excel</a>
-      ${ADMIN_G.includes(u.rol) ? html`<a href="#/gestores" class="${activo === 'gestores' ? 'sel' : ''}">🙋 Gestores (usuarios)</a>` : ''}
-      <button class="l" data-accion="enviar">🔄 Enviar lo guardado</button>
-      ${u.rol === 'gestor' ? '' : html`<a href="../">🗳️ App de Estructura</a>`}
-      <button class="l" data-accion="ayuda">❓ ¿Cómo se usa?</button>
-      <div class="usuario"><b>${u.nombre || u.username}</b><small>${u.username}</small><br>
-        <span class="red ${enLinea ? '' : 'off'}" data-red>${enLinea ? 'En línea' : 'Sin internet'}</span>
-        <p style="margin:10px 0 0"><button class="btn chico fantasma" style="color:#fff;border-color:rgba(255,255,255,.3)" data-accion="salir">Cerrar sesión</button></p></div>
-    </aside>
+  const iniciales = String(u.nombre || u.username).split(/\s+/).filter(Boolean).slice(0, 2).map((x) => x[0]).join('').toUpperCase();
+  const liga = (ruta, clave, ico, txt) => html`<a href="${ruta}" class="${activo === clave ? 'sel' : ''}"><span class="ico">${ico}</span><span>${txt}</span></a>`;
+  render(app, html`<div class="shell v-${activo}">
+    <header class="barra-pc">
+      <a class="marca-pc" href="#/"><img src="../sombrero.png" alt=""><span>Gestiones<small>Movimiento del Sombrero</small></span></a>
+      <nav class="ligas-pc">
+        ${liga('#/', 'inicio', ICO.inicio, 'Inicio')}
+        ${liga('#/resumen', 'resumen', ICO.resumen, 'Resumen')}
+        ${ADMIN_G.includes(u.rol) ? liga('#/gestores', 'gestores', ICO.gestores, 'Gestores') : ''}
+      </nav>
+      <a class="btn primario nueva-pc" href="#/nueva">＋ Registrar apoyo</a>
+      <button class="yo" data-accion="menu" aria-label="Menú"><span class="avatar chico">${iniciales}</span>
+        <span class="yo-t"><b>${u.nombre || u.username}</b><span class="red ${enLinea ? '' : 'off'}" data-red>${enLinea ? 'En línea' : 'Sin internet'}</span></span></button>
+    </header>
     <div class="contenido">
       <header class="cabeza">
         ${atras ? html`<button class="icono-btn" id="atras" aria-label="Regresar">←</button>` : html`<img class="logo" src="../sombrero.png" alt="MIS">`}
-        <div class="tit"><b>${titulo}</b><small>${u.nombre || u.username}</small></div>
+        <div class="tit"><small>Gestiones del MIS</small><b>${titulo}</b></div>
         <span class="red ${enLinea ? '' : 'off'}" data-red>${enLinea ? 'En línea' : 'Sin internet'}</span>
-        <button class="icono-btn" id="menu" aria-label="Menú">☰</button>
+        <button class="icono-btn avatar-btn" id="menu" aria-label="Menú">${iniciales}</button>
       </header>
       <main id="vista">${contenido}</main>
     </div>
     <nav class="tabs">
-      <a href="#/" class="${activo === 'inicio' ? 'sel' : ''}"><span class="ico">🏠</span>Inicio</a>
-      <a href="#/resumen" class="${activo === 'resumen' ? 'sel' : ''}"><span class="ico">📊</span>Resumen</a>
+      ${liga('#/', 'inicio', ICO.inicio, 'Inicio')}
+      ${liga('#/resumen', 'resumen', ICO.resumen, 'Resumen')}
       <a href="#/nueva" class="fab" aria-label="Registrar apoyo">＋</a>
-      ${ADMIN_G.includes(u.rol) ? html`<a href="#/gestores" class="${activo === 'gestores' ? 'sel' : ''}"><span class="ico">🙋</span>Gestores</a>` : html`<button data-accion="ayuda"><span class="ico">❓</span>Ayuda</button>`}
-      <button data-accion="menu"><span class="ico">☰</span>Más</button>
+      ${ADMIN_G.includes(u.rol) ? liga('#/gestores', 'gestores', ICO.gestores, 'Gestores') : html`<button data-accion="ayuda"><span class="ico">${ICO.ayuda}</span><span>Ayuda</span></button>`}
+      <button data-accion="menu"><span class="ico">${ICO.mas}</span><span>Más</span></button>
     </nav>
   </div>`);
   app.querySelectorAll('[data-accion]').forEach((b) => (b.onclick = () => accion(b.dataset.accion)));
@@ -146,11 +155,10 @@ async function cerrarSesion() {
 function pantallaLogin() {
   render(app, html`<div class="entrada">
     <div class="marca">
-      <img src="../logo-mis.png" alt="Movimiento Independiente del Sombrero">
-      <h1>Gestiones del MIS</h1>
-      <p>Registro de apoyos y gestiones a la ciudadanía</p>
-      <div class="puntos"><span>🩺 Salud, sillas de ruedas, aparatos auditivos</span><span>⚖️ Asesorías jurídicas y mesitas de atención</span>
-        <span>🍽️ Cenas, despensas y apoyo en emergencias</span><span>📷 Con fotos, documentos y seguimiento</span></div>
+      <img class="logo-grande" src="../logo-mis.png" alt="Movimiento Independiente del Sombrero">
+      <h1>Cada apoyo, <em>con nombre</em> y fecha.</h1>
+      <p>El registro de gestiones y apoyos del Movimiento del Sombrero.</p>
+      <div class="puntos"><span>🩺 Salud</span><span>⚖️ Asesoría jurídica</span><span>🪑 Mesitas</span><span>🍽️ Cenas</span><span>🔥 Siniestros</span><span>📷 Con fotos</span></div>
     </div>
     <div class="der">
       <form id="f">
@@ -158,7 +166,7 @@ function pantallaLogin() {
         <p class="muted small" style="margin-top:-4px">Use su mismo usuario de la app de Estructura.</p>
         <label class="campo"><span>Usuario</span><input type="text" name="u" autocomplete="username" autocapitalize="none" required></label>
         <label class="campo"><span>Contraseña</span><input type="password" name="p" autocomplete="current-password" required></label>
-        <button class="btn grande primario bloque">Entrar</button>
+        <button class="btn grande primario bloque">Entrar →</button>
         <p class="ayuda mal" id="err"></p>
       </form>
       <p class="pie">¿No tiene usuario? Pídalo al administrador.</p>
@@ -246,21 +254,21 @@ window.addEventListener('hashchange', rutear);
 async function inicio() {
   const nombre = String(ctx.user.nombre || ctx.user.username).split(' ')[0];
   const f = ctx.filtro;
-  marco('inicio', 'Gestiones del MIS', html`
+  marco('inicio', 'Inicio', html`
     <section class="hero">
-      <div><h1>Hola, ${nombre} 👋</h1><p>Apoyos y gestiones del Movimiento del Sombrero</p></div>
+      <div class="saludo"><p>Hola, ${nombre}</p><h1>¿Qué apoyo <em>registramos</em> hoy?</h1></div>
       <div class="stats">
-        <div class="stat"><b id="k-total">–</b><span>Apoyos registrados</span></div>
-        <div class="stat"><b id="k-mes">–</b><span>Este mes</span></div>
-        <div class="stat"><b id="k-benef">–</b><span>Personas beneficiadas</span></div>
+        <div class="stat grande"><span>Apoyos registrados</span><b id="k-total">–</b></div>
+        <div class="stat"><span>Este mes</span><b id="k-mes">–</b></div>
+        <div class="stat"><span>Personas beneficiadas</span><b id="k-benef">–</b></div>
       </div>
-      <a class="btn nueva" href="#/nueva">＋ Registrar apoyo o gestión</a>
+      <a class="btn nueva" href="#/nueva"><span>＋</span> Registrar apoyo o gestión</a>
     </section>
     <div id="locales"></div>
     <form id="buscar" class="buscador"><input type="search" name="q" placeholder="Buscar: nombre, colonia, silla de ruedas, folio…" value="${f.q}" enterkeyhint="search"></form>
-    <div class="chips" id="tipos">
-      <button type="button" class="chip ${f.tipo ? '' : 'sel'}" data-t="">Todos</button>
-      ${Object.entries(TIPOS).map(([k, x]) => html`<button type="button" class="chip ${f.tipo === k ? 'sel' : ''}" data-t="${k}">${bola(k)}${x[1]}</button>`)}
+    <div class="chips historias" id="tipos">
+      <button type="button" class="chip historia ${f.tipo ? '' : 'sel'}" data-t=""><span class="bola" style="background:var(--tinta);color:var(--papel)">✦</span><span>Todos</span></button>
+      ${Object.entries(TIPOS).map(([k, x]) => html`<button type="button" class="chip historia ${f.tipo === k ? 'sel' : ''}" data-t="${k}" style="--c:${x[2]}">${bola(k)}<span>${x[1]}</span></button>`)}
     </div>
     <div class="chips" id="estados">
       <button type="button" class="chip ${f.estado ? '' : 'sel'}" data-e="">Todos los estados</button>
@@ -299,15 +307,18 @@ async function cargarNumeros() {
 
 function itemLista(g) {
   const t = tipo(g.tipo);
-  return html`<li><a class="item" href="#/g/${g.id}">
-    ${g.mini ? html`<img class="portada" src="data:image/jpeg;base64,${g.mini}" alt="">` : html`<span class="portada" style="background:${t[2]}1c">${t[0]}</span>`}
+  return html`<li><a class="item" href="#/g/${g.id}" style="--c:${t[2]}">
+    <span class="portada-c">
+      ${g.mini ? html`<img class="portada" src="data:image/jpeg;base64,${g.mini}" alt="">` : html`<span class="portada sin-foto"><span>${t[0]}</span></span>`}
+      <span class="sobre">${estadoEtq(g.estado)}</span>
+      ${g.archivos ? html`<span class="clip">📎 ${g.archivos}</span>` : ''}
+    </span>
     <span class="cuerpo">
-      <span class="cat" style="color:${t[2]}">${t[0]} ${t[1]}</span>
+      <span class="cat"><i></i>${t[1]} · #${g.id}</span>
       <b>${g.titulo}</b>
       <span class="meta">${concepto(g)}${g.beneficiados ? ` · 👥 ${num(g.beneficiados)}` : ''}</span>
-      <span class="meta">📅 ${fechaTxt(g.fecha)}${g.municipio || g.localidad ? ' · 📍 ' + [g.localidad, g.municipio].filter(Boolean).join(', ') : ''}</span>
-      <span class="meta quien">🙋 ${quienTxt(g)}</span>
-      <span class="pie">${estadoEtq(g.estado)}<span class="small muted">#${g.id}${g.archivos ? ` · 📎 ${g.archivos}` : ''}</span></span>
+      <span class="meta">${fechaTxt(g.fecha)}${g.municipio || g.localidad ? ' · ' + [g.localidad, g.municipio].filter(Boolean).join(', ') : ''}</span>
+      <span class="meta quien"><span class="avatar mini">${String(quienTxt(g) || '?').split(/\s+/).slice(0, 2).map((x) => x[0]).join('').toUpperCase()}</span>${quienTxt(g)}</span>
     </span></a></li>`;
 }
 
