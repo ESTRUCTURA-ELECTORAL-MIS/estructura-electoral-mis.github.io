@@ -11,6 +11,9 @@ const respuesta = (obj, status = 200) => new Response(JSON.stringify(obj), { sta
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    // App de Gestiones separada (otro worker, otra base de datos): solo sirve /gestiones/ y lo que esa app usa
+    if (env.SOLO_GESTIONES && url.pathname !== '/api/exec' && !url.pathname.startsWith('/gestiones/') && !COMPARTIDOS.has(url.pathname))
+      return Response.redirect(new URL('/gestiones/', url).toString(), 302);
     if (url.pathname === '/api/exec') {
       if (req.method !== 'POST') return respuesta({ ok: false, status: 405, error: 'Método no permitido' }, 405);
       const base = env.BASE.get(env.BASE.idFromName('principal'));
@@ -26,6 +29,9 @@ export default {
     return env.ASSETS.fetch(req);
   },
 };
+
+// Archivos de la raíz que usa la app de Gestiones
+const COMPARTIDOS = new Set(['/ui.js', '/compromiso.js', '/logo-mis.png', '/sombrero.png', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/exceljs.min.js']);
 
 // ---------------------------------------------------------------------------------------------
 // Sin representantes de partido (RP): la estructura es del candidato independiente
@@ -230,6 +236,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const d = req.datos || {};
     if (a.startsWith('mig_')) return this.migracion(a, d);
     if (a === 'login') return this.login(d);
+    if (a === 'gPrimero') return this.primerAdmin(d);
     const u = await this.autenticar(req.token);
     const lista = this.acciones();
     const fn = Object.hasOwn(lista, a) ? lista[a] : null;
@@ -293,8 +300,30 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 
   // ------------------------------------------------------------------ sesión
   llave() {
-    if (!this.llaveP) this.llaveP = crypto.subtle.importKey('raw', enc.encode(this.env.SECRETO_SESION), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+    if (!this.llaveP) this.llaveP = crypto.subtle.importKey('raw', enc.encode(this.env.SECRETO_SESION || this.secretoPropio()), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
     return this.llaveP;
+  }
+  // App de Gestiones separada: si no se configuró SECRETO_SESION, usa uno aleatorio guardado en su propia base
+  secretoPropio() {
+    if (!this.env.SOLO_GESTIONES) throw fallo(500, 'Falta SECRETO_SESION');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS ajustes (k TEXT PRIMARY KEY, v TEXT)');
+    let r = this.sql.exec("SELECT v FROM ajustes WHERE k = 'secreto_sesion'").toArray()[0];
+    if (!r) { this.sql.exec("INSERT INTO ajustes (k, v) VALUES ('secreto_sesion', ?)", crypto.randomUUID() + crypto.randomUUID()); r = this.sql.exec("SELECT v FROM ajustes WHERE k = 'secreto_sesion'").toArray()[0]; }
+    return r.v;
+  }
+  // App de Gestiones separada recién publicada: el primero que entra crea al administrador (solo mientras no haya ningún usuario)
+  async primerAdmin(d) {
+    if (!this.env.SOLO_GESTIONES) return { sin_usuarios: false };
+    const vacia = !this.uno('SELECT 1 x FROM usuarios LIMIT 1');
+    if (!d.username) return { sin_usuarios: vacia };
+    if (!vacia) throw fallo(409, 'Ya hay un administrador. Entre con su usuario.');
+    const usuario = String(d.username || '').trim().toLowerCase();
+    if (!/^[a-z0-9._-]{3,40}$/.test(usuario)) throw fallo(400, 'Usuario inválido (solo letras, números, punto o guion; mínimo 3)');
+    const debil = passDebil(String(d.password || ''), usuario, 'admin'); if (debil) throw fallo(400, debil);
+    const sal = crypto.randomUUID();
+    this.run(`INSERT INTO usuarios (usuario, hash, sal, nombre, telefono, rol, distrito, municipio, secciones, distrito_federal, debe_cambiar, creado) VALUES (?,?,?,?,?,'admin',NULL,'','',NULL,0,?)`,
+      usuario, await hashPass(String(d.password), sal), sal, limpio(d.nombre, 100) || usuario, soloTel(d.telefono), ahora());
+    return this.login({ username: usuario, password: d.password });
   }
   async firmar(obj) {
     const p = b64url(enc.encode(JSON.stringify(obj)));

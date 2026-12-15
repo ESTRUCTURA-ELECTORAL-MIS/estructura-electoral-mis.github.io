@@ -169,7 +169,7 @@ CREATE TABLE IF NOT EXISTS gestion_partes (archivo_id INTEGER, parte INTEGER, da
     return this.memo.gMun;
   },
   gInicio(u) {
-    return { user: this.publico(u), municipios: this.gMunicipios(), tipos: TIPOS, estados: ESTADOS, hoy: hoyMX() };
+    return { user: this.publico(u), municipios: this.gMunicipios(), tipos: TIPOS, estados: ESTADOS, hoy: hoyMX(), solo: !!this.env.SOLO_GESTIONES };
   },
 
   // Zona (distrito, distrito federal) a partir de la sección, o del municipio si cae en un solo distrito

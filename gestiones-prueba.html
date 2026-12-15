@@ -893,7 +893,7 @@ function menu() {
       <a class="btn bloque" href="#/resumen">📊 Resumen y Excel</a>
       ${ADMIN_G.includes(ctx.user.rol) ? html`<a class="btn bloque" href="#/gestores">🙋 Gestores: dar usuarios</a>` : ''}
       <button class="btn bloque" data-a="enviar">🔄 Enviar lo guardado ahora</button>
-      ${ctx.user.rol === 'gestor' ? '' : html`<a class="btn bloque" href="../">🗳️ Ir a la app de Estructura</a>`}
+      ${ctx.user.rol === 'gestor' || ctx.solo ? '' : html`<a class="btn bloque" href="../">🗳️ Ir a la app de Estructura</a>`}
       <button class="btn bloque" data-a="ayuda">❓ ¿Cómo se usa?</button>
       <button class="btn bloque peligro" data-a="salir">Cerrar sesión</button>
       <button class="btn bloque fantasma" data-cerrar>Cerrar</button>
@@ -954,6 +954,29 @@ function pantallaLogin() {
       siguiente();
     } catch (err) { $('#err').textContent = err.message; f.querySelector('button').disabled = false; }
   };
+  // App separada recién publicada: si todavía no hay usuarios, se crea el administrador
+  llamar('gPrimero', {}).then((r) => { if (r && r.sin_usuarios) pantallaPrimerAdmin(); }).catch(() => {});
+}
+function pantallaPrimerAdmin() {
+  const f = $('#f'); if (!f) return;
+  render(f, html`<h2>Crear administrador</h2>
+    <div class="aviso">Esta app es nueva y todavía no tiene usuarios. Cree aquí <b>su usuario de administrador</b>. Después, desde <b>Gestores</b>, dé usuario a cada persona.</div>
+    <label class="campo"><span>Su nombre</span><input type="text" name="nombre" maxlength="100" required></label>
+    <label class="campo"><span>Usuario</span><input type="text" name="u" autocomplete="username" autocapitalize="none" placeholder="Ej. josue.admin" required></label>
+    <label class="campo"><span>Contraseña (mínimo 10 caracteres)</span><input type="password" name="p" autocomplete="new-password" minlength="10" required></label>
+    <label class="campo"><span>Repita la contraseña</span><input type="password" name="p2" autocomplete="new-password" minlength="10" required></label>
+    <button class="btn grande primario bloque">Crear y entrar →</button>
+    <p class="ayuda mal" id="err"></p>`);
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    if (f.p.value !== f.p2.value) { $('#err').textContent = 'Las contraseñas no coinciden'; return; }
+    f.querySelector('button').disabled = true;
+    try {
+      const r = await llamar('gPrimero', { nombre: f.nombre.value.trim(), username: f.u.value.trim(), password: f.p.value });
+      await setToken(r.token); ctx.user = r.user; await kvSet('user', r.user);
+      siguiente();
+    } catch (err) { $('#err').textContent = err.message; f.querySelector('button').disabled = false; }
+  };
 }
 function pantallaCompromiso() {
   render(app, html`<main class="pantalla-simple">
@@ -992,7 +1015,7 @@ async function siguiente() {
   if (!ctx.municipios.length) {
     try {
       const r = await llamar('gInicio');
-      ctx.user = r.user; ctx.municipios = r.municipios || [];
+      ctx.user = r.user; ctx.municipios = r.municipios || []; ctx.solo = !!r.solo; kvSet('solo', ctx.solo);
       await kvSet('user', r.user); await kvSet('municipios', ctx.municipios);
       cargarPersonas();
     } catch (e) {
@@ -1730,6 +1753,7 @@ async function descargarExcel(filtro) {
   ctx.user = await kvGet('user');
   ctx.municipios = (await kvGet('municipios')) || [];
   ctx.personas = (await kvGet('personas')) || [];
+  ctx.solo = !!(await kvGet('solo'));
   if (!ctx.user || !(await kvGet('token'))) {
     const s = await sesionDeEstructura(); // aprovecha la sesión de la app de Estructura en este celular
     if (s && s.user) { await setToken(s.token); ctx.user = s.user; await kvSet('user', s.user); } else return pantallaLogin();

@@ -1,0 +1,17 @@
+// App de Gestiones SEPARADA: otro worker ("gestiones"), otra base de datos y otros usuarios.
+// No toca la app electoral ("app"). Publicar con:  npx wrangler deploy -c wrangler-gestiones.jsonc
+{
+  "name": "gestiones",
+  "main": "servidor/index.js",
+  "compatibility_date": "2025-11-01",
+  "workers_dev": true,
+  "assets": {
+    "directory": "./",
+    "binding": "ASSETS",
+    "not_found_handling": "none",
+    "run_worker_first": true
+  },
+  "durable_objects": { "bindings": [{ "name": "BASE", "class_name": "Base" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Base"] }],
+  "vars": { "SOLO_GESTIONES": "1" }
+}

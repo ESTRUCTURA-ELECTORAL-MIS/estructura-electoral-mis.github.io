@@ -10,3 +10,4 @@ worker.js
 servidor
 .dev.vars
 gestiones-prueba.html
+wrangler-gestiones.jsonc
