@@ -1,6 +1,6 @@
 // Service worker: permite abrir la app y capturar sin internet.
 // Los datos nunca pasan por aquí: van directo a Google (otro dominio) y no se guardan en caché.
-const VERSION = 'c18';
+const VERSION = 'c19';
 const SHELL = `shell-${VERSION}`;
 const VENDOR = 'vendor-v2';
 const ARCHIVOS = [
@@ -51,10 +51,13 @@ self.addEventListener('fetch', (e) => {
   // abre la copia guardada y la actualiza en segundo plano cuando la red responda.
   const esPagina = e.request.mode === 'navigate';
   if (esPagina && navigator.onLine === false) redLentaHasta = Date.now() + 60000;
-  const claveCache = esPagina ? new URL('index.html', self.registration.scope).href : e.request;
+  // La página se guarda con la dirección raíz ('./'): Cloudflare redirige index.html a '/', y una copia "redirigida"
+  // no se puede usar para abrir la app sin internet (el navegador la rechaza)
+  const claveCache = esPagina ? new URL('./', self.registration.scope).href : e.request;
+  const limpia = (r) => (r && r.redirected ? new Response(r.body, { status: r.status, statusText: r.statusText, headers: r.headers }) : r);
   e.respondWith((async () => {
     const c = await caches.open(SHELL);
-    const guardada = await c.match(claveCache, { ignoreSearch: true });
+    const guardada = limpia(await c.match(claveCache, { ignoreSearch: true }));
     const red = fetch(e.request).then((r) => { if (r.ok && !esPagina) c.put(e.request, r.clone()); if (r.ok && esPagina) c.put(claveCache, r.clone()); return r; });
     if (!guardada) return red; // primera vez: hay que esperar a la red
     e.waitUntil(red.catch(() => {})); // que termine de actualizar la copia aunque ya se mostró la guardada
