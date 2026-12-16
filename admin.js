@@ -384,10 +384,79 @@ function selectFederal(op, valor) {
   return html`<select id="u-df"><option value="">Seleccione…</option>${(op.federales || []).map((x) => html`<option value="${x.distrito_federal}" ${String(valor) === String(x.distrito_federal) ? 'selected' : ''}>Distrito federal ${x.distrito_federal} · ${x.nombre}</option>`)}</select>`;
 }
 
+// Lee la INE con la cámara (mismo lector que la captura) y llena nombre, clave de elector y, si está vacío, el usuario
+async function leerINEUsuario(d, nuevo, revisarClave) {
+  const btn = $('#u-leer-ine', d), est = $('#u-ine-estado', d), inp = $('#u-ine-foto', d);
+  const estado = (txt, cls = '') => { est.className = 'ayuda ' + cls; est.textContent = txt; };
+  const [{ abrirCamara, camaraDisponible }, { leerImagen, comprimir }, { parseINE, nombreCompleto }, { llamar }] =
+    await Promise.all([import('./camara.js'), import('./ocr.js'), import('./ine.js'), import('./api.js')]);
+  const porArchivo = () => new Promise((res) => {
+    inp.value = '';
+    inp.onchange = () => res(inp.files[0] || null);
+    inp.oncancel = () => res(null);
+    inp.click();
+  });
+  const foto = async (titulo) => {
+    if (!camaraDisponible()) return porArchivo();
+    let normal = null;
+    const f = await abrirCamara({ titulo, ayuda: 'Acomode la credencial dentro del recuadro; se pone verde cuando ya está bien', alNormal: () => { normal = porArchivo(); } });
+    return f || (normal ? await normal : null);
+  };
+  const aBase64 = (blob) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1] || ''); fr.onerror = () => rej(fr.error); fr.readAsDataURL(blob); });
+  const conLimite = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('tardó demasiado')), ms))]);
+  const frente = await foto('FRENTE de la INE');
+  if (!frente) return;
+  estado('Frente listo. Ahora el REVERSO (si no quiere, toque Cancelar).');
+  const reverso = await foto('REVERSO de la INE (opcional)');
+  btn.disabled = true;
+  try {
+    estado('Leyendo la credencial…');
+    const buena = (x) => x && x.clave && x.nombre;
+    let gF = '', gR = '', r = null;
+    if (navigator.onLine) {
+      try {
+        const [bf, br] = await Promise.all([comprimir(frente, 2000, 0.85).then(aBase64), reverso ? comprimir(reverso, 2000, 0.85).then(aBase64) : '']);
+        const g = await conLimite(llamar('leerINE', { frente: bf, reverso: br }), 60000);
+        gF = g.frente || ''; gR = g.reverso || '';
+        r = parseINE(gF, gR);
+      } catch (e) { console.warn('Lector de Google no disponible:', e.message); }
+    }
+    if (!buena(r)) {
+      estado('Revisando con el lector del equipo (puede tardar un poco)…');
+      try {
+        const tf = await conLimite(leerImagen(frente), 120000);
+        const tr = reverso ? await conLimite(leerImagen(reverso), 120000) : '';
+        r = parseINE([gF, tf].join('\n'), [gR, tr].join('\n'));
+      } catch (e) { if (!r) throw e; }
+    }
+    const nom = r ? nombreCompleto(r) : '';
+    if (nom) $('#u-nombre', d).value = nom;
+    if (r && r.clave) { $('#u-clave', d).value = r.clave; revisarClave(); }
+    const uu = $('#u-user', d);
+    if (nuevo && uu && !uu.value && r && r.nombre) {
+      const base = (x) => String(x || '').split(/\s+/)[0].normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const sug = [base(r.nombre), base(r.paterno)].filter(Boolean).join('.');
+      if (sug.length >= 3) uu.value = sug;
+    }
+    const leido = [nom && 'nombre', r && r.clave && 'clave de elector'].filter(Boolean);
+    const falta = [!nom && 'nombre', !(r && r.clave) && 'clave de elector'].filter(Boolean);
+    if (!leido.length) estado('No se pudo leer la credencial. Intente con mejor luz o escriba los datos a mano.', 'mal');
+    else estado(`✓ Se leyó: ${leido.join(' y ')}. Revíselo contra la credencial.${falta.length ? ' Falta: ' + falta.join(' y ') + ' (escríbalo a mano).' : ''}${r.avisos && r.avisos.length ? ' ' + r.avisos[0] : ''}`, falta.length ? 'mal' : 'ok');
+  } catch (e) {
+    console.error(e);
+    estado('No se pudo leer la credencial. Escriba los datos a mano viendo la INE.', 'mal');
+  } finally { btn.disabled = false; }
+}
+
 function formUsuario(op, ctx, u, recargar) {
   const nuevo = !u;
   u = u || { rol: 'capturador', distrito: ctx.user.rol === 'distrito' ? ctx.user.distrito : '', distrito_federal: '', municipio: '', secciones: '', nombre: '', telefono: '', username: '', activo: 1 };
   const d = dialogo(String(html`<h2>${nuevo ? 'Nuevo usuario' : 'Editar usuario'}</h2>
+    <div class="tarjeta" style="padding:12px;margin-bottom:12px">
+      <button class="btn bloque primario" id="u-leer-ine" type="button">📷 Leer su INE con la cámara</button>
+      <input type="file" accept="image/*" capture="environment" id="u-ine-foto" hidden>
+      <div class="ayuda" id="u-ine-estado" style="margin-top:8px">Tome foto del frente (y si quiere del reverso) y se llenan solos el nombre y la clave de elector. La foto no se guarda.</div>
+    </div>
     <label class="campo"><span>Nombre completo</span><input type="text" id="u-nombre" value="${u.nombre}"></label>
     <label class="campo"><span>Usuario (para entrar)</span><input type="text" id="u-user" value="${u.username}" ${nuevo ? '' : 'disabled'} autocapitalize="none" placeholder="ej. juan.perez"></label>
     <label class="campo"><span>Teléfono</span><input type="tel" id="u-tel" value="${u.telefono || ''}"></label>
@@ -492,6 +561,7 @@ function formUsuario(op, ctx, u, recargar) {
     else { ca.className = 'ayuda mal'; ca.textContent = v.length < 18 ? `Faltan ${18 - v.length} caracteres (son 18)` : 'Revísela: son 6 letras, 8 números, H o M y 3 números'; }
   };
   ci.oninput = revisarClave; revisarClave();
+  $('#u-leer-ine', d).onclick = () => leerINEUsuario(d, nuevo, revisarClave);
   const ur = $('#u-rol', d); if (ur) ur.onchange = () => { pintarZona(); revisarClave(); };
   $('#cancelar', d).onclick = () => d.close();
   $('#guardar', d).onclick = async () => {

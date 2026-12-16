@@ -168,7 +168,10 @@ export function abrirCamara({ titulo, ayuda, alNormal }) {
       </div>`;
     cap.querySelector('.cam-titulo').textContent = titulo;
     cap.querySelector('.cam-ayuda').textContent = ayuda;
-    document.body.appendChild(cap);
+    // Si se abre desde una ventana (ej. formulario de usuario), va dentro de ella y en la capa superior para quedar encima
+    const ventana = [...document.querySelectorAll('dialog[open]')].pop();
+    if (ventana && cap.showPopover) { cap.setAttribute('popover', 'manual'); ventana.appendChild(cap); try { cap.showPopover(); } catch { /* sin popover */ } }
+    else document.body.appendChild(cap);
     document.documentElement.classList.add('con-camara');
     const video = cap.querySelector('video');
     const disparo = cap.querySelector('.cam-disparo');
