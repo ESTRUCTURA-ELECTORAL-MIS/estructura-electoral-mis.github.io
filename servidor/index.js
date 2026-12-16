@@ -203,6 +203,9 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const cols = this.sql.exec('PRAGMA table_info(tareas)').toArray().map((c) => c.name);
     if (!cols.includes('frente')) this.sql.exec('ALTER TABLE tareas ADD COLUMN frente BLOB; ALTER TABLE tareas ADD COLUMN reverso BLOB;');
     if (!this.sql.exec('PRAGMA table_info(bitacora)').toArray().some((c) => c.name === 'ip')) this.sql.exec("ALTER TABLE bitacora ADD COLUMN ip TEXT DEFAULT ''");
+    // Clave de elector (INE) de cada usuario: una persona no puede tener dos perfiles, aunque sea en otro distrito
+    if (!this.sql.exec('PRAGMA table_info(usuarios)').toArray().some((c) => c.name === 'clave')) this.sql.exec("ALTER TABLE usuarios ADD COLUMN clave TEXT DEFAULT ''");
+    this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS ux_usr_clave ON usuarios(clave) WHERE clave <> ''");
   }
 
   // ------------------------------------------------------------------ entrada
@@ -1011,13 +1014,32 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const usuario = String(d.username || '').trim().toLowerCase();
     if (!/^[a-z0-9._-]{3,40}$/.test(usuario)) throw fallo(400, `Usuario inválido "${usuario}" (solo letras, números, punto o guion)`);
     if (this.uno('SELECT 1 x FROM usuarios WHERE usuario = ?', usuario)) throw fallo(409, `El usuario "${usuario}" ya existe`);
+    const clave = this.claveUsuario(d.clave, v.rol);
     if (d.password) { const debil = passDebil(d.password, usuario, v.rol); if (debil) throw fallo(400, debil); }
     const pass = d.password ? String(d.password).slice(0, 200) : passAleatoria();
     const sal = crypto.randomUUID();
-    this.run(`INSERT INTO usuarios (usuario, hash, sal, nombre, telefono, rol, distrito, municipio, secciones, distrito_federal, creado) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    try {
+    this.run(`INSERT INTO usuarios (usuario, hash, sal, nombre, telefono, rol, distrito, municipio, secciones, distrito_federal, creado, clave) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       usuario, await hashPass(pass, sal), sal, limpio(d.nombre, 100), soloTel(d.telefono), v.rol, v.distrito, v.municipio !== undefined ? v.municipio : v.rol === 'capturador' && !v.estado && d.municipio ? norm(d.municipio) : '',
-      v.rol === 'capturador' && !v.estado ? listaSecciones(d.secciones) : '', v.distrito_federal, ahora());
+      v.rol === 'capturador' && !v.estado ? listaSecciones(d.secciones) : '', v.distrito_federal, ahora(), clave);
+    } catch (e) { if (clave && /UNIQUE/i.test(String(e.message))) throw this.claveRepetida(clave); throw e; }
     return { username: usuario, password: pass };
+  }
+  // Valida la clave de elector de un usuario y revisa que no la tenga otro (en cualquier distrito). Obligatoria para capturadores.
+  claveUsuario(valor, rol, idPropio = 0) {
+    const clave = String(valor || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!clave) { if (rol === 'capturador') throw fallo(400, 'Escriba la clave de elector de la INE del capturador (18 caracteres)'); return ''; }
+    if (!RE_CLAVE.test(clave)) throw fallo(400, `La clave de elector "${clave}" no es válida: son 6 letras, 8 números, H o M y 3 números (18 en total)`);
+    if (this.uno('SELECT 1 x FROM usuarios WHERE clave = ? AND id <> ?', clave, idPropio)) throw this.claveRepetida(clave);
+    return clave;
+  }
+  claveRepetida(clave) {
+    const o = this.uno('SELECT usuario, rol, distrito, municipio, distrito_federal, activo FROM usuarios WHERE clave = ?', clave);
+    if (!o) return fallo(409, 'Esa clave de elector ya está dada de alta');
+    const zona = o.rol === 'federal' ? `distrito federal ${o.distrito_federal}` : o.distrito ? `distrito local ${o.distrito}${o.municipio ? ' · ' + o.municipio : ''}`
+      : o.municipio ? o.municipio : o.rol === 'capturador' ? 'todo el estado' : 'la coordinación';
+    const puesto = o.rol === 'capturador' ? 'capturador' : 'responsable';
+    return fallo(409, `Esa persona ya tiene perfil de ${puesto} (usuario "${o.usuario}", ${zona}${Number(o.activo) === 1 ? '' : ', desactivado'}). No puede repetirse en otro distrito.`);
   }
   federalesDeUsuarios() {
     if (!this.memo.fedUsuarios) this.memo.fedUsuarios = this.federalesDeUsuariosSQL();
@@ -1053,7 +1075,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       return x.rol === 'capturador' && x.distrito === u.distrito;
     }).map((x) => ({ id: x.id, username: x.usuario, nombre: x.nombre, telefono: x.telefono, rol: x.rol, distrito: x.distrito, municipio: x.municipio,
       distrito_federal: x.distrito_federal, federales: fed(x), secciones: x.secciones, activo: x.activo ? 1 : 0, last_login: x.ultimo_acceso,
-      created_at: x.creado, acepto_compromiso_at: x.acepto_compromiso || '' })) };
+      created_at: x.creado, acepto_compromiso_at: x.acepto_compromiso || '', clave: x.clave || '' })) };
   }
   parseCSV(text) {
     const first = text.split('\n')[0];
@@ -1074,7 +1096,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const idx = (re) => head.findIndex((h) => re.test(h));
     const dl = idx(/^distrito( local)?$/);
     const col = { username: idx(/usuario|user/), nombre: idx(/nombre/), rol: idx(/^rol/), distrito: dl >= 0 ? dl : idx(/^distrito(?!.*federal)/), distrito_federal: idx(/federal/),
-      municipio: idx(/municipio/), secciones: idx(/seccion/), telefono: idx(/telefono|celular/), password: idx(/contrasena|password/) };
+      municipio: idx(/municipio/), secciones: idx(/seccion/), telefono: idx(/telefono|celular/), password: idx(/contrasena|password/), clave: idx(/clave|elector|^ine$/) };
     if (col.username < 0) throw fallo(400, 'El CSV debe tener la columna "usuario"');
     const creados = [], errores = [];
     for (let i = 0; i < rows.length; i++) {
@@ -1095,11 +1117,14 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const v = this.validarUsuario(u, d, ex);
     if (typeof v === 'string') throw fallo(400, v);
     const activo = d.activo === undefined ? (ex.activo ? 1 : 0) : (d.activo ? 1 : 0);
+    const clave = d.clave !== undefined && String(d.clave || '').trim() ? this.claveUsuario(d.clave, v.rol, ex.id) : (ex.clave || '');
     const municipio = v.municipio !== undefined ? v.municipio : v.rol === 'capturador' && !v.estado ? (d.municipio !== undefined ? (d.municipio ? norm(d.municipio) : '') : ex.municipio) : '';
     const secciones = v.rol === 'capturador' && !v.estado ? (d.secciones !== undefined ? listaSecciones(d.secciones) : ex.secciones) : '';
-    this.run(`UPDATE usuarios SET nombre = ?, telefono = ?, rol = ?, distrito = ?, distrito_federal = ?, municipio = ?, secciones = ?, activo = ?, tv = tv + ? WHERE id = ?`,
+    try {
+    this.run(`UPDATE usuarios SET nombre = ?, telefono = ?, rol = ?, distrito = ?, distrito_federal = ?, municipio = ?, secciones = ?, activo = ?, tv = tv + ?, clave = ? WHERE id = ?`,
       d.nombre !== undefined ? limpio(d.nombre, 100) : ex.nombre, d.telefono !== undefined ? soloTel(d.telefono) : ex.telefono, v.rol, v.distrito, v.distrito_federal,
-      municipio, secciones, activo, !activo && ex.activo ? 1 : 0, ex.id);
+      municipio, secciones, activo, !activo && ex.activo ? 1 : 0, clave, ex.id);
+    } catch (e) { if (clave && /UNIQUE/i.test(String(e.message))) throw this.claveRepetida(clave); throw e; }
     this.bitacora(u, 'editar_usuario', ex.usuario);
     return {};
   }

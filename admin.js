@@ -1,6 +1,7 @@
 // Pantallas para administrador y responsable de distrito
 import { html, raw, render, $, $$, toast, num, pct, sec4, ROL_TXT, rolTxt, fecha, dialogo, barra, esc } from './ui.js';
 import { api, descargar, imagenAutenticada } from './api.js';
+import { claveValida } from './ine.js';
 
 const NOMBRE_PROCESO = { '2024': 'Local 2023-2024', '2025': 'Judicial 2025', '2027': 'Electoral 2026-2027' };
 // Elección que se usa por defecto: 2027 en cuanto esté cargada; mientras, 2023-2024
@@ -302,7 +303,7 @@ export async function vistaUsuarios(el, ctx) {
     <div class="fila" style="margin-bottom:12px"><h1 class="crece" style="margin:0">Usuarios</h1>
       <button class="btn primario" id="nuevo">+ Nuevo</button><button class="btn" id="importar">⬆ Importar CSV</button></div>
     <div class="fila" style="margin-bottom:12px">
-      <input type="search" id="buscar" class="crece" placeholder="Buscar por nombre, usuario o municipio…" style="flex:2;min-width:220px">
+      <input type="search" id="buscar" class="crece" placeholder="Buscar por nombre, usuario, municipio o clave de elector…" style="flex:2;min-width:220px">
       <select id="f-rol" style="flex:1;min-width:160px"><option value="">Todos los roles</option>${Object.entries(ROL_TXT_U).map(([k, v]) => html`<option value="${k}" ${st.rol === k ? 'selected' : ''}>${v}</option>`)}</select>
     </div>
     <div id="porfed"></div>
@@ -311,7 +312,7 @@ export async function vistaUsuarios(el, ctx) {
   const pintar = () => {
     const b = $('#buscar', el).value.trim().toUpperCase();
     st.rol = $('#f-rol', el).value;
-    const base = usuarios.filter((u) => (!b || `${u.nombre} ${u.username} ${u.municipio || ''} D${u.distrito}`.toUpperCase().includes(b)) && (!st.rol || u.rol === st.rol));
+    const base = usuarios.filter((u) => (!b || `${u.nombre} ${u.username} ${u.municipio || ''} D${u.distrito} ${u.clave || ''}`.toUpperCase().includes(b)) && (!st.rol || u.rol === st.rol));
     // Conteo de capturadores por distrito federal (botones que filtran)
     const cuenta = new Map();
     base.filter((u) => u.rol === 'capturador').forEach((u) => (u.federales || []).forEach((f) => cuenta.set(f, (cuenta.get(f) || 0) + 1)));
@@ -327,7 +328,7 @@ export async function vistaUsuarios(el, ctx) {
     render($('#lista', el), html`<div class="tabla-wrap"><table>
       <thead><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Distrito federal</th><th>Zona asignada</th><th>Último acceso</th><th></th></tr></thead>
       <tbody>${filas.map((u) => html`<tr>
-        <td>${u.nombre || '—'} ${u.activo ? '' : html`<span class="etq mal">Inactivo</span>`}</td><td class="muted">${u.username}</td>
+        <td>${u.nombre || '—'} ${u.activo ? '' : html`<span class="etq mal">Inactivo</span>`} ${u.rol === 'capturador' && !u.clave ? html`<span class="etq mal" title="Abra Editar y escriba la clave de elector de su INE">Falta INE</span>` : ''}</td><td class="muted">${u.username}</td>
         <td><span class="etq">${ROL_TXT_U[u.rol] || u.rol}</span></td>
         <td class="small">${u.rol === 'admin' || u.rol === 'estatal' || todoEstado(u) ? 'Todos' : (u.federales || []).length ? (u.federales || []).map((f) => 'DF ' + f).join(', ') : '—'}</td>
         <td class="small">${zonaUsuario(u)}</td>
@@ -377,6 +378,9 @@ function formUsuario(op, ctx, u, recargar) {
     <label class="campo"><span>Nombre completo</span><input type="text" id="u-nombre" value="${u.nombre}"></label>
     <label class="campo"><span>Usuario (para entrar)</span><input type="text" id="u-user" value="${u.username}" ${nuevo ? '' : 'disabled'} autocapitalize="none" placeholder="ej. juan.perez"></label>
     <label class="campo"><span>Teléfono</span><input type="tel" id="u-tel" value="${u.telefono || ''}"></label>
+    <label class="campo"><span>Clave de elector de su INE <span id="u-clave-req">(obligatoria)</span></span>
+      <input type="text" id="u-clave" value="${u.clave || ''}" maxlength="18" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="Viene en el frente de la credencial" style="font-family:monospace;text-transform:uppercase">
+      <div class="ayuda" id="u-clave-ayuda">Una persona solo puede tener un perfil de capturador en todo el estado.</div></label>
     ${esAdmin(ctx) ? html`<label class="campo"><span>Rol</span><select id="u-rol">
       <option value="capturador" ${u.rol === 'capturador' ? 'selected' : ''}>Capturador</option>
       <option value="distrito" ${u.rol === 'distrito' ? 'selected' : ''}>Responsable de distrito local</option>
@@ -442,7 +446,19 @@ function formUsuario(op, ctx, u, recargar) {
     alCambiarDist();
   };
   pintarZona();
-  const ur = $('#u-rol', d); if (ur) ur.onchange = pintarZona;
+  // Clave de elector: obligatoria para capturadores, se revisa al escribirla
+  const ci = $('#u-clave', d), ca = $('#u-clave-ayuda', d);
+  const rolForm = () => ($('#u-rol', d) ? $('#u-rol', d).value : 'capturador');
+  const revisarClave = () => {
+    const v = ci.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (ci.value !== v) ci.value = v;
+    $('#u-clave-req', d).textContent = rolForm() === 'capturador' ? '(obligatoria)' : '(opcional)';
+    if (!v) { ca.className = 'ayuda'; ca.textContent = rolForm() === 'capturador' ? 'Una persona solo puede tener un perfil de capturador en todo el estado.' : 'Si la escribe, no podrá darse de alta otra vez como capturador.'; }
+    else if (claveValida(v)) { ca.className = 'ayuda ok'; ca.textContent = '✓ Clave con formato correcto'; }
+    else { ca.className = 'ayuda mal'; ca.textContent = v.length < 18 ? `Faltan ${18 - v.length} caracteres (son 18)` : 'Revísela: son 6 letras, 8 números, H o M y 3 números'; }
+  };
+  ci.oninput = revisarClave; revisarClave();
+  const ur = $('#u-rol', d); if (ur) ur.onchange = () => { pintarZona(); revisarClave(); };
   $('#cancelar', d).onclick = () => d.close();
   $('#guardar', d).onclick = async () => {
     const body = {
@@ -451,7 +467,10 @@ function formUsuario(op, ctx, u, recargar) {
       distrito: $('#u-dist', d) ? $('#u-dist', d).value : ctx.user.distrito,
       distrito_federal: $('#u-df', d) ? $('#u-df', d).value : undefined,
       municipio: $('#u-mun', d) ? $('#u-mun', d).value : '', secciones: $('#u-sec', d) ? $('#u-sec', d).value : '',
+      clave: ci.value,
     };
+    if (body.rol === 'capturador' && nuevo && !claveValida(body.clave)) { revisarClave(); ci.focus(); return toast('Escriba bien la clave de elector de la INE del capturador', 'mal'); }
+    if (body.clave && !claveValida(body.clave)) { revisarClave(); ci.focus(); return toast('Revise la clave de elector', 'mal'); }
     try {
       if (nuevo) {
         body.username = $('#u-user', d).value;
@@ -482,16 +501,16 @@ function formUsuario(op, ctx, u, recargar) {
 
 function importarUsuarios(ctx, recargar) {
   const ejemplo = esAdmin(ctx)
-    ? 'usuario,nombre,rol,distrito,municipio,secciones,telefono,distrito_federal\njuan.perez,Juan Pérez,capturador,10,MORELIA,"1001,1002",4431234567,\nluis.mora,Luis Mora,capturador,estado,,,4431234568,\nana.lopez,Ana López,distrito,10,,,,\nrosa.diaz,Rosa Díaz,federal,,,,,8'
+    ? 'usuario,nombre,rol,distrito,municipio,secciones,telefono,distrito_federal,clave_elector\njuan.perez,Juan Pérez,capturador,10,MORELIA,"1001,1002",4431234567,,PRPRJN90011516H100\nluis.mora,Luis Mora,capturador,estado,,,4431234568,,MRMRLS88021216H200\nana.lopez,Ana López,distrito,10,,,,,\nrosa.diaz,Rosa Díaz,federal,,,,,8,'
     : ctx.user.rol === 'estatal'
-    ? 'usuario,nombre,distrito,municipio,secciones,telefono\njuan.perez,Juan Pérez,10,MORELIA,"1001,1002",4431234567\nluis.mora,Luis Mora,estado,,,4431234568'
+    ? 'usuario,nombre,distrito,municipio,secciones,telefono,clave_elector\njuan.perez,Juan Pérez,10,MORELIA,"1001,1002",4431234567,PRPRJN90011516H100\nluis.mora,Luis Mora,estado,,,4431234568,MRMRLS88021216H200'
     : ctx.user.rol === 'municipal'
-    ? 'usuario,nombre,distrito,secciones,telefono\njuan.perez,Juan Pérez,,"1001,1002",4431234567\nluis.mora,Luis Mora,10,,4431234568'
+    ? 'usuario,nombre,distrito,secciones,telefono,clave_elector\njuan.perez,Juan Pérez,,"1001,1002",4431234567,PRPRJN90011516H100\nluis.mora,Luis Mora,10,,4431234568,MRMRLS88021216H200'
     : ctx.user.rol === 'federal'
-    ? 'usuario,nombre,distrito,municipio,secciones,telefono\njuan.perez,Juan Pérez,10,MORELIA,"1001,1002",4431234567'
-    : 'usuario,nombre,municipio,secciones,telefono\njuan.perez,Juan Pérez,MORELIA,"1001,1002",4431234567';
+    ? 'usuario,nombre,distrito,municipio,secciones,telefono,clave_elector\njuan.perez,Juan Pérez,10,MORELIA,"1001,1002",4431234567,PRPRJN90011516H100'
+    : 'usuario,nombre,municipio,secciones,telefono,clave_elector\njuan.perez,Juan Pérez,MORELIA,"1001,1002",4431234567,PRPRJN90011516H100';
   const d = dialogo(String(html`<h2>Importar usuarios (CSV)</h2>
-    <p class="small">Cree cientos de capturadores de una vez. El archivo debe tener estas columnas (la contraseña se genera sola):</p>
+    <p class="small">Cree cientos de capturadores de una vez. El archivo debe tener estas columnas (la contraseña se genera sola). La <b>clave de elector</b> de la INE es obligatoria para cada capturador y no puede repetirse:</p>
     <pre style="background:var(--fondo);padding:10px;border-radius:10px;overflow:auto;font-size:.8rem">${ejemplo}</pre>
     <button class="btn chico" id="plantilla">⬇ Descargar plantilla</button><p></p>
     <label class="campo"><span>Archivo CSV</span><input type="file" id="arch" accept=".csv,text/csv"></label>

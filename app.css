@@ -201,11 +201,12 @@ body.con-nav main { padding-bottom: 90px; }
 
 #toast {
   position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%) translateY(20px); opacity: 0; pointer-events: none;
-  background: #1b2430; color: #fff; padding: 12px 18px; border-radius: 12px; max-width: calc(100% - 32px); z-index: 50;
+  background: #1b2430; color: #fff; padding: 12px 18px; border-radius: 12px; width: max-content; max-width: calc(100% - 32px); z-index: 50;
   transition: all .25s; font-size: .95rem; box-shadow: 0 6px 24px rgba(0,0,0,.25);
 }
 #toast.ver { opacity: 1; transform: translateX(-50%) translateY(0); }
 #toast.mal { background: #b3261e; }
+#toast[popover] { inset: auto; left: 50%; bottom: 96px; margin: 0; border: 0; overflow: visible; color: #fff; }
 
 dialog { border: 0; border-radius: 18px; padding: 0; width: min(560px, calc(100% - 24px)); background: var(--tarjeta); color: var(--texto); }
 dialog::backdrop { background: rgba(10, 20, 35, .55); }

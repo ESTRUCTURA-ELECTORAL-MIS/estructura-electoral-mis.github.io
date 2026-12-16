@@ -25,11 +25,20 @@ export function render(el, contenido) { el.innerHTML = String(contenido); }
 
 let toastT;
 export function toast(msg, tipo = '') {
-  const t = document.getElementById('toast');
+  let t = document.getElementById('toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; t.setAttribute('role', 'status'); document.body.appendChild(t); }
+  // Encima de cualquier ventana abierta: se muestra en la capa superior (popover) si el navegador la tiene
+  if (t.showPopover) {
+    if (!t.hasAttribute('popover')) t.setAttribute('popover', 'manual');
+    try { if (t.matches(':popover-open')) t.hidePopover(); t.showPopover(); } catch { /* navegador viejo */ }
+  }
   t.textContent = msg;
   t.className = 'ver ' + tipo;
   clearTimeout(toastT);
-  toastT = setTimeout(() => { t.className = ''; }, tipo === 'mal' ? 5000 : 3000);
+  toastT = setTimeout(() => {
+    t.className = '';
+    toastT = setTimeout(() => { try { if (t.matches(':popover-open')) t.hidePopover(); } catch { /* sin popover */ } }, 300);
+  }, tipo === 'mal' ? 5000 : 3000);
 }
 
 export const num = (n) => Number(n || 0).toLocaleString('es-MX');
