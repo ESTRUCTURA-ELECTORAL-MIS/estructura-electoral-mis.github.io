@@ -377,8 +377,9 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (u.rol === 'federal') return { w: `${a}distrito_federal = ?`, p: [u.distrito_federal || -1] };
     if (u.rol === 'distrito') return { w: `${a}distrito = ?`, p: [u.distrito ?? -1] };
     if (u.rol === 'municipal') return { w: `${a}municipio = ?`, p: [u.municipio || '-'] };
-    // Capturador: su distrito (si tiene; sin distrito = todo su municipio), municipio y secciones
+    // Capturador: su candidatura (distrito federal, distrito local o municipio) y, si tiene, sus secciones
     const w = [], p = [];
+    if (u.distrito_federal) { w.push(`${a}distrito_federal = ?`); p.push(u.distrito_federal); }
     if (u.distrito != null) { w.push(`${a}distrito = ?`); p.push(u.distrito); }
     if (u.municipio) { w.push(`${a}municipio = ?`); p.push(u.municipio); }
     const s = seccionesDe(u);
@@ -388,11 +389,12 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   }
   alcanceRegistros(u, a = 'r.') { return u.rol === 'capturador' ? { w: `${a}capturador_id = ?`, p: [u.id] } : this.alcance(u, a); }
   // Capturador de todo Michoacán: sin distrito ni municipio asignado
-  esEstatal(u) { return u.rol === 'capturador' && (u.distrito == null || u.distrito === '') && !u.municipio; }
+  esEstatal(u) { return u.rol === 'capturador' && (u.distrito == null || u.distrito === '') && !u.municipio && !u.distrito_federal; }
   enAlcance(u, x) {
     if (u.rol === 'admin' || u.rol === 'estatal' || this.esEstatal(u)) return true;
     if (u.rol === 'federal') return Number(x.distrito_federal) === Number(u.distrito_federal);
     if (u.rol === 'municipal') return !!u.municipio && String(x.municipio) === u.municipio;
+    if (u.distrito_federal && Number(x.distrito_federal) !== Number(u.distrito_federal)) return false;
     if (u.distrito != null && Number(x.distrito) !== Number(u.distrito)) return false;
     if (u.rol === 'distrito') return true;
     if (u.municipio && String(x.municipio) !== u.municipio) return false;
@@ -400,6 +402,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     return !s.length || s.includes(Number(x.seccion));
   }
   capturadorEnFederal(x, df) {
+    // Capturador de la diputación federal (todo un distrito federal)
+    if (x.distrito_federal && (x.distrito == null || x.distrito === '')) return Number(x.distrito_federal) === Number(df);
     if (!this.memo.zonasFed) {
       const z = new Set();
       for (const s of this.q('SELECT DISTINCT distrito_federal df, distrito, municipio FROM secciones WHERE distrito_federal > 0')) { z.add(`${s.df}|${s.distrito}|`); z.add(`${s.df}|${s.distrito}|${s.municipio}`); }
@@ -903,7 +907,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (nivel === 'resumen') {
       const t = lista[0] || { ...vacio({}), faltan: 0 };
       const fu = u.rol === 'distrito' ? ' AND distrito = ?' : u.rol === 'municipal' ? ' AND municipio = ?' : '';
-      let capt = this.q(`SELECT id, distrito, municipio FROM usuarios WHERE rol = 'capturador' AND activo = 1${fu}`, ...(u.rol === 'distrito' ? [u.distrito] : u.rol === 'municipal' ? [u.municipio] : []));
+      let capt = this.q(`SELECT id, distrito, municipio, distrito_federal FROM usuarios WHERE rol = 'capturador' AND activo = 1${fu}`, ...(u.rol === 'distrito' ? [u.distrito] : u.rol === 'municipal' ? [u.municipio] : []));
       if (u.rol === 'federal') capt = capt.filter((x) => this.capturadorEnFederal(x, u.distrito_federal));
       return { lista: { ...t, capturadores: capt.length, catalogo: this.resumenCatalogo(proceso), proceso, pendientes_google: this.uno('SELECT COUNT(*) n FROM tareas').n } };
     }
@@ -986,7 +990,14 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     }
     // Capturador de todo un municipio (sin distrito): lo crea el administrador o el coordinador estatal
     const munIn = norm(d.municipio !== undefined ? d.municipio : (ex ? ex.municipio : ''));
-    const dIn0 = d.distrito === undefined && ex ? (ex.distrito == null && ex.rol === 'capturador' ? (ex.municipio ? 'municipio' : 'estado') : ex.distrito) : d.distrito;
+    const dIn0 = d.distrito === undefined && ex ? (ex.distrito == null && ex.rol === 'capturador' ? (ex.distrito_federal ? 'federal' : ex.municipio ? 'municipio' : 'estado') : ex.distrito) : d.distrito;
+    // Capturador de la diputación federal: todo un distrito federal
+    if (rol === 'capturador' && /^(FEDERAL|DISTRITO FEDERAL|DIPUTACION FEDERAL)$/.test(norm(dIn0))) {
+      if (!['admin', 'estatal', 'federal'].includes(u.rol)) return 'No tiene permiso para asignar un distrito federal completo';
+      const df = u.rol === 'federal' ? u.distrito_federal : parseInt(d.distrito_federal === undefined && ex ? ex.distrito_federal : d.distrito_federal, 10);
+      if (!(df > 0) || !this.uno('SELECT 1 x FROM secciones WHERE distrito_federal = ? LIMIT 1', df)) return 'Seleccione el distrito federal';
+      return { rol, distrito: null, distrito_federal: df, municipio: '' };
+    }
     if (rol === 'capturador' && /^(MUNICIPIO|TODO EL MUNICIPIO)$/.test(norm(dIn0))) {
       if (!['admin', 'estatal'].includes(u.rol)) return 'No tiene permiso para asignar un municipio completo';
       if (!munIn || !this.uno('SELECT 1 x FROM secciones WHERE municipio = ? LIMIT 1', munIn)) return 'Seleccione el municipio';
@@ -1036,7 +1047,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   claveRepetida(clave) {
     const o = this.uno('SELECT usuario, rol, distrito, municipio, distrito_federal, activo FROM usuarios WHERE clave = ?', clave);
     if (!o) return fallo(409, 'Esa clave de elector ya está dada de alta');
-    const zona = o.rol === 'federal' ? `distrito federal ${o.distrito_federal}` : o.distrito ? `distrito local ${o.distrito}${o.municipio ? ' · ' + o.municipio : ''}`
+    const zona = o.rol === 'federal' || (o.distrito_federal && o.distrito == null) ? `distrito federal ${o.distrito_federal}` : o.distrito ? `distrito local ${o.distrito}${o.municipio ? ' · ' + o.municipio : ''}`
       : o.municipio ? o.municipio : o.rol === 'capturador' ? 'todo el estado' : 'la coordinación';
     const puesto = o.rol === 'capturador' ? 'capturador' : 'responsable';
     return fallo(409, `Esa persona ya tiene perfil de ${puesto} (usuario "${o.usuario}", ${zona}${Number(o.activo) === 1 ? '' : ', desactivado'}). No puede repetirse en otro distrito.`);
@@ -1059,6 +1070,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       if (x.rol === 'admin') return [];
       if (x.rol === 'federal') return x.distrito_federal ? [x.distrito_federal] : [];
       if (x.rol === 'distrito') return lista(porDist.get(x.distrito));
+      if (x.rol === 'capturador' && x.distrito_federal && x.distrito == null) return [x.distrito_federal];
       if (x.rol === 'municipal' || (x.distrito == null && x.municipio)) return lista(porMunSolo.get(x.municipio));
       const s = seccionesDe(x);
       if (s.length) return lista(new Set(s.map((n) => porSec.get(n)).filter(Boolean)));
