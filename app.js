@@ -292,20 +292,22 @@ async function cargarMios(soloLista = false) {
 // ---------- Administración / Responsable ----------
 const SECCIONES_ADMIN = [
   ['panel', '📊', 'Panel'], ['registros', '🗂️', 'Registros'], ['capturar', '➕', 'Capturar'],
-  ['usuarios', '👥', 'Usuarios'], ['referentes', '✍️', 'Firmas'], ['catalogo', '🗳️', 'Casillas', 'admin'], ['bitacora', '🛡️', 'Bitácora', 'admin'],
+  ['usuarios', '👥', 'Usuarios'], ['referentes', '✍️', 'Firmas', ['admin', 'distrito', 'federal']], ['catalogo', '🗳️', 'Casillas', 'admin'], ['bitacora', '🛡️', 'Bitácora', 'admin'],
 ];
 async function rutear() {
   if (!ctx.user) return pantallaLogin();
   if (ctx.user.rol === 'capturador') return inicioCapturador();
   const ruta = (location.hash.replace(/^#\//, '') || 'panel').split('?')[0];
   if (ruta === 'capturar') return abrirCaptura();
-  const items = SECCIONES_ADMIN.filter((x) => !x[3] || x[3] === ctx.user.rol);
+  const permitido = (x) => !x[3] || [].concat(x[3]).includes(ctx.user.rol);
+  const items = SECCIONES_ADMIN.filter(permitido);
   document.body.classList.add('con-nav');
   render(app, html`${barraSuperior()}<main class="ancho" id="vista"></main>
     <nav class="nav-inf">${items.map(([k, i, t]) => html`<a href="#/${k}" class="${ruta === k ? 'sel' : ''}"><span class="ico">${i}</span>${t}</a>`)}</nav>`);
   conectarBarra();
   const mod = await import('./admin.js');
   const vista = $('#vista');
+  if (ruta === 'referentes' && !items.some((x) => x[0] === 'referentes')) { location.hash = '#/panel'; return; }
   const fn = { panel: mod.vistaPanel, registros: mod.vistaRegistros, usuarios: mod.vistaUsuarios, referentes: mod.vistaReferentes, catalogo: mod.vistaCatalogo, bitacora: mod.vistaBitacora }[ruta] || mod.vistaPanel;
   fn(vista, ctx);
 }

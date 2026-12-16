@@ -251,6 +251,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
 
   acciones() {
     const R = ['admin', 'estatal', 'distrito', 'federal', 'municipal'];
+    const RF = ['admin', 'distrito', 'federal']; // referentes de firmas: solo administradores y encargados de distrito
     return {
       me: { libre: true, f: (u) => ({ user: this.publico(u) }) },
       compromiso: { libre: true, f: (u, d) => this.compromiso(u, d) },
@@ -278,10 +279,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
       bitacora: { roles: ['admin'], f: () => ({ lista: this.q("SELECT fecha ts, usuario username, accion, detalle, COALESCE(ip, '') ip FROM bitacora ORDER BY id DESC LIMIT 300") }) },
       // Frente y reverso se leen al mismo tiempo (la mitad de espera)
       leerINE: { f: async (u, d) => { this.validarImagen(d.frente, true); this.validarImagen(d.reverso, false); const [a, b] = await Promise.all([this.leerGoogle(d.frente), d.reverso ? this.leerGoogle(d.reverso) : { frente: '' }]); return { frente: a.frente || '', reverso: b.frente || '' }; } },
-      referentes: { roles: R, f: (u) => this.referentes(u) },
-      guardarReferente: { roles: R, f: (u, d) => this.guardarReferente(u, d) },
-      cumplioReferente: { roles: R, f: (u, d) => this.cumplioReferente(u, d) },
-      borrarReferente: { roles: R, f: (u, d) => this.borrarReferente(u, d) },
+      referentes: { roles: RF, f: (u) => this.referentes(u) },
+      guardarReferente: { roles: RF, f: (u, d) => this.guardarReferente(u, d) },
+      cumplioReferente: { roles: RF, f: (u, d) => this.cumplioReferente(u, d) },
+      borrarReferente: { roles: RF, f: (u, d) => this.borrarReferente(u, d) },
       pendientesGoogle: { roles: ['admin'], f: () => ({ pendientes: this.uno('SELECT COUNT(*) n FROM tareas').n }) },
     };
   }
