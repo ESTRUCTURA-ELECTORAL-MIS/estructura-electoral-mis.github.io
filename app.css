@@ -273,3 +273,13 @@ dialog .dlg-c { padding: 18px; max-height: 85vh; overflow: auto; }
   .cam-marco { width: 60vh; height: 37.8vh; width: calc((100vh - 140px) * 1.586); height: calc(100vh - 140px); }
   @supports (height: 100dvh) { .cam-marco { width: calc((100dvh - 140px) * 1.586); height: calc(100dvh - 140px); } }
 }
+
+/* Referentes de firmas */
+.ref-cap.listo { border-color: #1d7a46; }
+.ref-fila { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--borde); }
+.ref-check { flex: none; width: 34px; display: flex; justify-content: center; }
+.ref-check input { width: 28px; height: 28px; margin: 0; accent-color: #1d7a46; cursor: pointer; }
+.ref-check.vacio { color: var(--texto-2); }
+.ref-fila.hecho .ref-nom { text-decoration: line-through; text-decoration-color: #1d7a46; text-decoration-thickness: 2px; }
+.ref-nom { font-weight: 600; }
+.ref-fila mark { background: var(--ambar-claro); color: inherit; border-radius: 3px; }

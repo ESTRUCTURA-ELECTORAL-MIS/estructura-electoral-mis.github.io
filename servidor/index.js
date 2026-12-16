@@ -30,6 +30,7 @@ export default {
 // Sin representantes de partido (RP): la estructura es del candidato independiente
 const ROLES = ['firma', 'RC', 'RG', 'apoyo'];
 const RE_CLAVE = /^[A-Z]{6}\d{8}[HMX]\d{3}$/;
+const TIPO_REF = { gubernatura: 'Gubernatura', federal: 'Diputación federal', local: 'Diputación local' };
 const RE_CURP = /^[A-Z][AEIOUX][A-Z]{2}\d{6}[HMX][A-Z]{2}[B-DF-HJ-NP-TV-Z]{3}[A-Z\d]\d$/;
 const PROCESOS = { 2024: 'Proceso Local 2023-2024', 2025: 'Elección Judicial 2025', 2027: 'Proceso Electoral 2026-2027' };
 const DIAS_SESION = 30;
@@ -206,6 +207,11 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     // Clave de elector (INE) de cada usuario: una persona no puede tener dos perfiles, aunque sea en otro distrito
     if (!this.sql.exec('PRAGMA table_info(usuarios)').toArray().some((c) => c.name === 'clave')) this.sql.exec("ALTER TABLE usuarios ADD COLUMN clave TEXT DEFAULT ''");
     this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS ux_usr_clave ON usuarios(clave) WHERE clave <> ''");
+    // Referentes de firmas: 3 personas por capturador (gubernatura, diputación federal y diputación local). Una persona no se usa dos veces.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS referentes (id INTEGER PRIMARY KEY AUTOINCREMENT, capturador_id INTEGER NOT NULL, tipo TEXT NOT NULL,
+  nombre TEXT NOT NULL, nombre_n TEXT DEFAULT '', telefono TEXT DEFAULT '', clave TEXT DEFAULT '', cumplio INTEGER DEFAULT 0, cumplio_fecha TEXT DEFAULT '',
+  nota TEXT DEFAULT '', creado TEXT, actualizado TEXT, por TEXT DEFAULT '', UNIQUE (capturador_id, tipo));
+CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave <> '';`);
   }
 
   // ------------------------------------------------------------------ entrada
@@ -272,6 +278,10 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       bitacora: { roles: ['admin'], f: () => ({ lista: this.q("SELECT fecha ts, usuario username, accion, detalle, COALESCE(ip, '') ip FROM bitacora ORDER BY id DESC LIMIT 300") }) },
       // Frente y reverso se leen al mismo tiempo (la mitad de espera)
       leerINE: { f: async (u, d) => { this.validarImagen(d.frente, true); this.validarImagen(d.reverso, false); const [a, b] = await Promise.all([this.leerGoogle(d.frente), d.reverso ? this.leerGoogle(d.reverso) : { frente: '' }]); return { frente: a.frente || '', reverso: b.frente || '' }; } },
+      referentes: { roles: R, f: (u) => this.referentes(u) },
+      guardarReferente: { roles: R, f: (u, d) => this.guardarReferente(u, d) },
+      cumplioReferente: { roles: R, f: (u, d) => this.cumplioReferente(u, d) },
+      borrarReferente: { roles: R, f: (u, d) => this.borrarReferente(u, d) },
       pendientesGoogle: { roles: ['admin'], f: () => ({ pendientes: this.uno('SELECT COUNT(*) n FROM tareas').n }) },
     };
   }
@@ -1089,6 +1099,83 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       distrito_federal: x.distrito_federal, federales: fed(x), secciones: x.secciones, activo: x.activo ? 1 : 0, last_login: x.ultimo_acceso,
       created_at: x.creado, acepto_compromiso_at: x.acepto_compromiso || '', clave: x.clave || '' })) };
   }
+  // ------------------------------------------------------------------ referentes de firmas
+  // Cada quien ve los capturadores que ya ve en Usuarios, con sus 3 referentes
+  referentes(u) {
+    const caps = this.listaUsuarios(u).lista.filter((x) => x.rol === 'capturador');
+    const porCap = new Map();
+    for (const r of this.q('SELECT id, capturador_id, tipo, nombre, telefono, clave, cumplio, cumplio_fecha, nota, actualizado, por FROM referentes')) {
+      if (!porCap.has(r.capturador_id)) porCap.set(r.capturador_id, []);
+      porCap.get(r.capturador_id).push({ ...r, cumplio: Number(r.cumplio) ? 1 : 0 });
+    }
+    return { lista: caps.map((c) => ({ id: c.id, username: c.username, nombre: c.nombre, telefono: c.telefono, distrito: c.distrito, municipio: c.municipio,
+      distrito_federal: c.distrito_federal, federales: c.federales, activo: c.activo, referentes: porCap.get(c.id) || [] })) };
+  }
+  capturadorVisible(u, id) {
+    const c = this.listaUsuarios(u).lista.find((x) => x.id === Number(id) && x.rol === 'capturador');
+    if (!c) throw fallo(403, 'Ese capturador no está en su zona');
+    return c;
+  }
+  referenteRepetido(r, tipo) {
+    const c = this.uno('SELECT usuario, nombre FROM usuarios WHERE id = ?', r.capturador_id) || {};
+    return fallo(409, `Esa persona ya fue usada: es referente de ${TIPO_REF[r.tipo] || r.tipo} del capturador "${c.usuario || '?'}"${c.nombre ? ' (' + c.nombre + ')' : ''}. No puede repetirse.`, 'REF_USADO');
+  }
+  guardarReferente(u, d) {
+    const cap = this.capturadorVisible(u, d.capturador_id);
+    const tipo = String(d.tipo || '');
+    if (!TIPO_REF[tipo]) throw fallo(400, 'Elija para qué candidatura es el referente');
+    const nombre = mayus(d.nombre, 120).replace(/\s+/g, ' ');
+    if (nombre.length < 5 || !/[A-ZÑ]{2}/.test(norm(nombre))) throw fallo(400, 'Escriba el nombre completo del referente');
+    const telefono = soloTel(d.telefono);
+    if (d.telefono && telefono.length !== 10) throw fallo(400, 'El teléfono debe tener 10 números');
+    const clave = String(d.clave || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (clave && !RE_CLAVE.test(clave)) throw fallo(400, `La clave de elector "${clave}" no es válida: son 6 letras, 8 números, H o M y 3 números (18 en total)`);
+    const ex = this.uno('SELECT * FROM referentes WHERE capturador_id = ? AND tipo = ?', cap.id, tipo);
+    const idPropio = ex ? ex.id : 0;
+    if (clave) {
+      const otro = this.uno('SELECT * FROM referentes WHERE clave = ? AND id <> ?', clave, idPropio);
+      if (otro) throw this.referenteRepetido(otro, tipo);
+      const usr = this.uno("SELECT usuario FROM usuarios WHERE clave = ? AND rol = 'capturador'", clave);
+      if (usr) throw fallo(409, `Esa persona es capturador (usuario "${usr.usuario}"). El referente debe ser otra persona dedicada a las firmas.`, 'REF_USADO');
+    }
+    const nombreN = norm(nombre);
+    // Mismo nombre sin clave para distinguir: se avisa y se pide confirmar
+    if (!d.confirmar) {
+      const mismo = this.uno('SELECT * FROM referentes WHERE nombre_n = ? AND id <> ? AND (clave = \'\' OR ? = \'\' OR clave = ?)', nombreN, idPropio, clave, clave);
+      if (mismo) { const e = this.referenteRepetido(mismo, tipo); e.code = 'REF_MISMO_NOMBRE'; e.message = e.message.replace('Esa persona ya fue usada', 'Ya hay un referente con ese mismo nombre').replace('No puede repetirse.', '¿Es otra persona?'); throw e; }
+    }
+    const cumplio = d.cumplio === undefined ? (ex ? Number(ex.cumplio) : 0) : (d.cumplio ? 1 : 0);
+    const fechaC = cumplio ? (ex && Number(ex.cumplio) ? ex.cumplio_fecha : ahora()) : '';
+    const nota = limpio(d.nota, 300);
+    try {
+      if (ex) this.run('UPDATE referentes SET nombre = ?, nombre_n = ?, telefono = ?, clave = ?, cumplio = ?, cumplio_fecha = ?, nota = ?, actualizado = ?, por = ? WHERE id = ?',
+        nombre, nombreN, telefono, clave, cumplio, fechaC, nota, ahora(), u.usuario, ex.id);
+      else this.run('INSERT INTO referentes (capturador_id, tipo, nombre, nombre_n, telefono, clave, cumplio, cumplio_fecha, nota, creado, actualizado, por) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+        cap.id, tipo, nombre, nombreN, telefono, clave, cumplio, fechaC, nota, ahora(), ahora(), u.usuario);
+    } catch (e) {
+      if (/UNIQUE/i.test(String(e.message))) { const o = clave && this.uno('SELECT * FROM referentes WHERE clave = ?', clave); throw o ? this.referenteRepetido(o, tipo) : fallo(409, 'Ese capturador ya tiene referente de ' + TIPO_REF[tipo]); }
+      throw e;
+    }
+    this.bitacora(u, 'referente', `${ex ? 'editó' : 'agregó'} ${TIPO_REF[tipo]} de ${cap.username}: ${nombre}`);
+    return { ok: true };
+  }
+  cumplioReferente(u, d) {
+    const r = this.uno('SELECT * FROM referentes WHERE id = ?', Number(d.id));
+    if (!r) throw fallo(404, 'No encontrado');
+    const cap = this.capturadorVisible(u, r.capturador_id);
+    const c = d.cumplio ? 1 : 0;
+    this.run('UPDATE referentes SET cumplio = ?, cumplio_fecha = ?, actualizado = ?, por = ? WHERE id = ?', c, c ? ahora() : '', ahora(), u.usuario, r.id);
+    this.bitacora(u, 'referente', `${c ? 'marcó cumplido' : 'quitó cumplido'} ${TIPO_REF[r.tipo]} de ${cap.username}: ${r.nombre}`);
+    return { ok: true, cumplio: c };
+  }
+  borrarReferente(u, d) {
+    const r = this.uno('SELECT * FROM referentes WHERE id = ?', Number(d.id));
+    if (!r) throw fallo(404, 'No encontrado');
+    const cap = this.capturadorVisible(u, r.capturador_id);
+    this.run('DELETE FROM referentes WHERE id = ?', r.id);
+    this.bitacora(u, 'referente', `quitó ${TIPO_REF[r.tipo]} de ${cap.username}: ${r.nombre}`);
+    return { ok: true };
+  }
   parseCSV(text) {
     const first = text.split('\n')[0];
     const sep = (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ';' : ',';
@@ -1150,6 +1237,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     if (u.rol === 'federal' && (ex.rol !== 'capturador' || !this.capturadorEnFederal(ex, u.distrito_federal))) throw fallo(403, 'No tiene permiso');
     if (ex.rol === 'admin' && !this.uno("SELECT 1 x FROM usuarios WHERE rol = 'admin' AND activo = 1 AND id <> ?", ex.id)) throw fallo(400, 'No se puede borrar al único administrador');
     this.run('DELETE FROM usuarios WHERE id = ?', ex.id);
+    this.run('DELETE FROM referentes WHERE capturador_id = ?', ex.id);
     this.bitacora(u, 'borrar_usuario', `${ex.usuario} (${ex.rol})`);
     return {};
   }

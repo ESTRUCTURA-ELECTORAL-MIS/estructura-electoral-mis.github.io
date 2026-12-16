@@ -730,10 +730,195 @@ function mostrarRevision(box, x, el, ctx) {
   $('#ap-agregar', box).onclick = () => aplicar('agregar');
 }
 
+// ================= REFERENTES DE FIRMAS =================
+// Cada capturador debe tener 3 personas dedicadas a las firmas: una por candidatura. Aquí se anotan y se tacha cuando ya cumplieron.
+const TIPOS_REF = [['gubernatura', 'Gubernatura'], ['federal', 'Diputación federal'], ['local', 'Diputación local']];
+const TIPO_REF_TXT = Object.fromEntries(TIPOS_REF);
+const estadoRef = { filtro: '', federal: '', buscar: '', ver: 60 };
+const avanceRef = (c) => {
+  const refs = c.referentes || [];
+  return { tiene: TIPOS_REF.filter(([t]) => refs.some((r) => r.tipo === t)).length, cumplio: TIPOS_REF.filter(([t]) => refs.some((r) => r.tipo === t && r.cumplio)).length };
+};
+export async function vistaReferentes(el, ctx) {
+  const st = estadoRef;
+  render(el, html`
+    <div class="fila" style="margin-bottom:6px"><h1 class="crece" style="margin:0;min-width:max-content">Referentes de firmas</h1>
+      <button class="btn" id="r-csv">⬇ Descargar lista</button></div>
+    <p class="muted small" style="margin-top:0">Uso interno. Cada capturador necesita <b>3 personas dedicadas 100% a las firmas</b>: una para <b>Gubernatura</b>, una para <b>Diputación federal</b> y una para <b>Diputación local</b>.
+      Anótelas y <b>marque la casilla ✓ cuando ya cumplieron</b>. Una persona que ya se usó no se puede repetir con otro capturador.</p>
+    <div class="kpis" id="r-kpis"></div>
+    <div class="fila" style="margin-bottom:12px">
+      <input type="search" id="r-buscar" class="crece" value="${st.buscar}" placeholder="Buscar capturador o persona ya usada (nombre, clave o teléfono)…" style="flex:2;min-width:220px">
+      <select id="r-filtro" style="flex:1;min-width:170px">
+        <option value="">Todos los capturadores</option>
+        <option value="faltan" ${st.filtro === 'faltan' ? 'selected' : ''}>Les faltan referentes</option>
+        <option value="pendientes" ${st.filtro === 'pendientes' ? 'selected' : ''}>Aún no cumplen los 3</option>
+        <option value="cumplieron" ${st.filtro === 'cumplieron' ? 'selected' : ''}>Ya cumplieron los 3 ✓</option>
+      </select>
+      <select id="r-fed" style="flex:1;min-width:150px"></select>
+    </div>
+    <div id="r-lista"><p class="muted">Cargando…</p></div>`);
+  let caps = [];
+  const pintar = () => {
+    st.buscar = $('#r-buscar', el).value; st.filtro = $('#r-filtro', el).value; st.federal = $('#r-fed', el).value;
+    const b = st.buscar.trim().toUpperCase();
+    const bn = b.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const sinAc = (x) => String(x || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const enFed = caps.filter((c) => !st.federal || (c.federales || []).includes(Number(st.federal)));
+    // Cifras (de la zona elegida)
+    const av = enFed.map(avanceRef);
+    const totRef = av.reduce((s, a) => s + a.tiene, 0), totCum = av.reduce((s, a) => s + a.cumplio, 0);
+    render($('#r-kpis', el), html`
+      <div class="kpi"><div class="v">${num(enFed.length)}</div><div class="l">Capturadores</div></div>
+      <div class="kpi"><div class="v">${num(av.filter((a) => a.tiene === 3).length)}</div><div class="l">Con sus 3 referentes</div></div>
+      <div class="kpi"><div class="v" style="color:var(--verde)">${num(av.filter((a) => a.cumplio === 3).length)}</div><div class="l">Ya cumplieron los 3 ✓</div></div>
+      <div class="kpi"><div class="v">${num(totCum)}<small class="muted" style="font-size:1rem"> / ${num(totRef)}</small></div><div class="l">Referentes que ya cumplieron</div></div>`);
+    let filas = enFed.filter((c) => {
+      const a = avanceRef(c);
+      if (st.filtro === 'faltan' && a.tiene === 3) return false;
+      if (st.filtro === 'pendientes' && a.cumplio === 3) return false;
+      if (st.filtro === 'cumplieron' && a.cumplio !== 3) return false;
+      if (!b) return true;
+      const txt = sinAc([c.nombre, c.username, c.municipio, 'D' + c.distrito, ...(c.referentes || []).flatMap((r) => [r.nombre, r.clave, r.telefono])].join(' '));
+      return txt.includes(bn) || txt.replace(/\D/g, '').includes(b.replace(/\D/g, '') || '¬');
+    });
+    filas = filas.sort((x, y) => avanceRef(x).cumplio - avanceRef(y).cumplio || String(x.nombre).localeCompare(String(y.nombre)));
+    const total = filas.length;
+    filas = filas.slice(0, st.ver);
+    const marca = (txt) => {
+      if (!b || !txt) return txt || '';
+      const i = sinAc(txt).indexOf(bn);
+      return i < 0 ? txt : html`${txt.slice(0, i)}<mark>${txt.slice(i, i + bn.length)}</mark>${txt.slice(i + bn.length)}`;
+    };
+    render($('#r-lista', el), html`${filas.length ? '' : html`<div class="aviso info">${caps.length ? 'No hay capturadores con ese filtro.' : 'Todavía no hay capturadores en su zona. Primero dé de alta capturadores en Usuarios.'}</div>`}
+      ${filas.map((c) => { const a = avanceRef(c); return html`<div class="tarjeta ref-cap ${a.cumplio === 3 ? 'listo' : ''}">
+        <div class="fila" style="gap:6px;margin-bottom:8px"><div class="crece"><b>${marca(c.nombre || c.username)}</b> ${c.activo ? '' : html`<span class="etq mal">Inactivo</span>`}
+          <div class="small muted">${c.username} · ${zonaUsuario({ ...c, rol: 'capturador' })}</div></div>
+          <span class="etq ${a.cumplio === 3 ? 'ok' : a.tiene === 3 ? 'ambar' : 'mal'}">${a.cumplio === 3 ? '✓ Cumplió 3/3' : `Cumplidos ${a.cumplio}/3`}</span></div>
+        ${TIPOS_REF.map(([t, txt]) => { const r = (c.referentes || []).find((x) => x.tipo === t); return r ? html`
+          <div class="ref-fila ${r.cumplio ? 'hecho' : ''}">
+            <label class="ref-check" title="Marcar que ya cumplió"><input type="checkbox" data-cumplio="${r.id}" ${r.cumplio ? 'checked' : ''} aria-label="Ya cumplió ${txt}"></label>
+            <div class="crece"><span class="small muted">${txt}</span><br><span class="ref-nom">${marca(r.nombre)}</span>
+              <span class="small muted">${r.telefono ? ' · ' + r.telefono : ''}${r.clave ? html` · <span style="font-family:monospace">${marca(r.clave)}</span>` : html` · <span class="etq ambar">Sin INE</span>`}</span>
+              ${r.cumplio ? html`<div class="small" style="color:var(--verde)">✓ Ya cumplió${r.cumplio_fecha ? ' · ' + fecha(r.cumplio_fecha) : ''}</div>` : ''}
+              ${r.nota ? html`<div class="small muted">${r.nota}</div>` : ''}</div>
+            <button class="btn chico" data-ref="${c.id}|${t}">Editar</button></div>` : html`
+          <div class="ref-fila falta"><span class="ref-check vacio">—</span><div class="crece"><span class="small muted">${txt}</span><br><span class="small" style="color:var(--rojo)">Falta referente</span></div>
+            <button class="btn chico primario" data-ref="${c.id}|${t}">+ Agregar</button></div>`; })}
+      </div>`; })}
+      ${total > filas.length ? html`<button class="btn bloque" id="r-mas">Ver más (${num(total - filas.length)} restantes)</button>` : ''}
+      ${filas.length ? html`<p class="small muted">${num(Math.min(total, filas.length))} de ${num(total)} capturadores</p>` : ''}`);
+    const m = $('#r-mas', el); if (m) m.onclick = () => { st.ver += 60; pintar(); };
+    $$('[data-ref]', el).forEach((x) => (x.onclick = () => {
+      const [cid, t] = x.dataset.ref.split('|');
+      const c = caps.find((y) => y.id === Number(cid));
+      formReferente(c, t, (c.referentes || []).find((r) => r.tipo === t), cargar);
+    }));
+    $$('[data-cumplio]', el).forEach((x) => (x.onchange = async () => {
+      x.disabled = true;
+      try {
+        const { llamar } = await import('./api.js');
+        await llamar('cumplioReferente', { id: Number(x.dataset.cumplio), cumplio: x.checked });
+        const r = caps.flatMap((c) => c.referentes || []).find((y) => y.id === Number(x.dataset.cumplio));
+        if (r) { r.cumplio = x.checked ? 1 : 0; r.cumplio_fecha = x.checked ? new Date().toISOString() : ''; }
+        toast(x.checked ? '✓ Marcado como cumplido' : 'Se quitó la marca');
+        pintar();
+      } catch (e) { x.checked = !x.checked; x.disabled = false; toast(e.message, 'mal'); }
+    }));
+  };
+  async function cargar() {
+    try {
+      const { llamar } = await import('./api.js');
+      caps = (await llamar('referentes')).lista || [];
+      const feds = [...new Set(caps.flatMap((c) => c.federales || []))].sort((x, y) => x - y);
+      if (st.federal && !feds.includes(Number(st.federal))) st.federal = '';
+      render($('#r-fed', el), html`<option value="">${feds.length > 1 ? 'Todos los distritos federales' : 'Distrito federal'}</option>${feds.map((f) => html`<option value="${f}" ${String(f) === st.federal ? 'selected' : ''}>Distrito federal ${f}</option>`)}`);
+      $('#r-fed', el).hidden = feds.length < 2;
+      pintar();
+    } catch (e) { render($('#r-lista', el), html`<div class="aviso mal">${e.message}</div>`); }
+  }
+  let t0 = 0;
+  $('#r-buscar', el).oninput = () => { clearTimeout(t0); t0 = setTimeout(() => { st.ver = 60; pintar(); }, 150); };
+  $('#r-filtro', el).onchange = () => { st.ver = 60; pintar(); };
+  $('#r-fed', el).onchange = () => { st.ver = 60; pintar(); };
+  $('#r-csv', el).onclick = () => {
+    const q = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+    const filas = [['capturador', 'usuario', 'zona', 'candidatura', 'referente', 'telefono', 'clave_elector', 'cumplio', 'fecha_cumplio', 'nota']];
+    caps.filter((c) => !st.federal || (c.federales || []).includes(Number(st.federal))).forEach((c) => TIPOS_REF.forEach(([t, txt]) => {
+      const r = (c.referentes || []).find((x) => x.tipo === t) || {};
+      filas.push([c.nombre, c.username, zonaUsuario({ ...c, rol: 'capturador' }), txt, r.nombre || 'FALTA', r.telefono || '', r.clave || '', r.cumplio ? 'SI' : 'NO', r.cumplio_fecha ? fecha(r.cumplio_fecha) : '', r.nota || '']);
+    }));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\ufeff' + filas.map((f) => f.map(q).join(',')).join('\r\n')], { type: 'text/csv' }));
+    a.download = 'referentes-firmas.csv'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+  cargar();
+}
+
+function formReferente(c, tipo, r, recargar) {
+  const nuevo = !r;
+  r = r || { nombre: '', telefono: '', clave: '', cumplio: 0, nota: '' };
+  const d = dialogo(String(html`<h2>${nuevo ? 'Agregar referente' : 'Editar referente'}</h2>
+    <p class="muted small" style="margin-top:-6px">Capturador: <b>${c.nombre || c.username}</b><br>Para firmas de: <b>${TIPO_REF_TXT[tipo]}</b></p>
+    <div class="tarjeta" style="padding:12px;margin-bottom:12px">
+      <button class="btn bloque primario" id="u-leer-ine" type="button">📷 Leer su INE con la cámara</button>
+      <input type="file" accept="image/*" capture="environment" id="u-ine-foto" hidden>
+      <div class="ayuda" id="u-ine-estado" style="margin-top:8px">Tome foto del frente (y si quiere del reverso) y se llenan solos el nombre y la clave de elector. La foto no se guarda.</div>
+    </div>
+    <label class="campo"><span>Nombre completo</span><input type="text" id="u-nombre" value="${r.nombre}" autocapitalize="characters"></label>
+    <label class="campo"><span>Teléfono</span><input type="tel" id="u-tel" value="${r.telefono || ''}" inputmode="numeric" maxlength="14" placeholder="10 números"></label>
+    <label class="campo"><span>Clave de elector de su INE</span>
+      <input type="text" id="u-clave" value="${r.clave || ''}" maxlength="18" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="Viene en el frente de la credencial" style="font-family:monospace;text-transform:uppercase">
+      <div class="ayuda" id="u-clave-ayuda">Con la clave el sistema revisa que esta persona no la haya usado ya otro capturador.</div></label>
+    <label class="campo"><span>Nota (opcional)</span><input type="text" id="u-nota" value="${r.nota || ''}" maxlength="300" placeholder="ej. firmará en la sección 1234"></label>
+    <label class="permiso ${r.cumplio ? 'sel' : ''}" id="u-cum-l"><input type="checkbox" id="u-cumplio" ${r.cumplio ? 'checked' : ''}><span><b>Ya cumplió</b> con las firmas de ${TIPO_REF_TXT[tipo]}</span></label>
+    <p class="ayuda mal" id="u-err"></p>
+    <div class="acciones-pie">${nuevo ? '' : html`<button class="btn peligro" id="u-borrar" type="button">Quitar</button>`}
+      <button class="btn" data-cerrar type="button">Cancelar</button><button class="btn primario" id="u-guardar" type="button">Guardar</button></div>`));
+  const ci = $('#u-clave', d), ca = $('#u-clave-ayuda', d);
+  const revisarClave = () => {
+    ci.value = ci.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 18);
+    const v = ci.value;
+    if (!v) { ca.className = 'ayuda'; ca.textContent = 'Con la clave el sistema revisa que esta persona no la haya usado ya otro capturador.'; return; }
+    const ok = claveValida(v);
+    ca.className = 'ayuda ' + (ok ? 'ok' : 'mal');
+    ca.textContent = ok ? '✓ Clave con formato correcto' : `Lleva ${v.length} de 18 caracteres: 6 letras, 8 números, H o M y 3 números`;
+  };
+  ci.oninput = revisarClave; revisarClave();
+  $('#u-cumplio', d).onchange = (e) => $('#u-cum-l', d).classList.toggle('sel', e.target.checked);
+  $('#u-leer-ine', d).onclick = () => leerINEUsuario(d, false, revisarClave);
+  const err = $('#u-err', d);
+  const guardar = async (confirmar) => {
+    err.textContent = '';
+    const body = { capturador_id: c.id, tipo, nombre: $('#u-nombre', d).value, telefono: $('#u-tel', d).value, clave: ci.value, nota: $('#u-nota', d).value,
+      cumplio: $('#u-cumplio', d).checked, confirmar: !!confirmar };
+    if (body.nombre.trim().length < 5) { err.textContent = 'Escriba el nombre completo del referente'; return; }
+    if (body.clave && !claveValida(body.clave)) { err.textContent = 'Revise la clave de elector (18 caracteres) o déjela vacía'; return; }
+    const b = $('#u-guardar', d); b.disabled = true;
+    try {
+      const { llamar } = await import('./api.js');
+      await llamar('guardarReferente', body);
+      toast(nuevo ? 'Referente agregado' : 'Guardado'); d.close(); recargar();
+    } catch (e) {
+      b.disabled = false;
+      if (e.code === 'REF_MISMO_NOMBRE' && confirm(e.message + '\n\nAcepte solo si es OTRA persona con el mismo nombre.')) return guardar(true);
+      err.textContent = e.message;
+    }
+  };
+  $('#u-guardar', d).onclick = () => guardar(false);
+  const bb = $('#u-borrar', d);
+  if (bb) bb.onclick = async () => {
+    if (!confirm(`¿Quitar a ${r.nombre} como referente de ${TIPO_REF_TXT[tipo]}? Quedará libre para usarse con otro capturador.`)) return;
+    try { const { llamar } = await import('./api.js'); await llamar('borrarReferente', { id: r.id }); toast('Referente quitado'); d.close(); recargar(); }
+    catch (e) { err.textContent = e.message; }
+  };
+}
+
 // ================= BITÁCORA =================
 const ACC = { login: 'Entró', login_fallido: 'Intento fallido', exportar: 'Exportó', ver_foto: 'Vio foto INE', crear_usuario: 'Creó usuario',
   editar_usuario: 'Editó usuario', reset_password: 'Nueva contraseña', importar_usuarios: 'Importó usuarios', importar_catalogo: 'Cargó catálogo',
-  editar_registro: 'Editó registro', borrar_registro: 'Borró registro', acepto_compromiso: 'Aceptó compromiso', cambio_password: 'Cambió contraseña' };
+  editar_registro: 'Editó registro', referente: 'Referentes de firmas', borrar_usuario: 'Borró usuario', borrar_registro: 'Borró registro', acepto_compromiso: 'Aceptó compromiso', cambio_password: 'Cambió contraseña' };
 export async function vistaBitacora(el) {
   try {
     const rows = await api('/bitacora');

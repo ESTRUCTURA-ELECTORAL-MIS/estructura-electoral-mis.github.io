@@ -292,7 +292,7 @@ async function cargarMios(soloLista = false) {
 // ---------- Administración / Responsable ----------
 const SECCIONES_ADMIN = [
   ['panel', '📊', 'Panel'], ['registros', '🗂️', 'Registros'], ['capturar', '➕', 'Capturar'],
-  ['usuarios', '👥', 'Usuarios'], ['catalogo', '🗳️', 'Casillas', 'admin'], ['bitacora', '🛡️', 'Bitácora', 'admin'],
+  ['usuarios', '👥', 'Usuarios'], ['referentes', '✍️', 'Firmas'], ['catalogo', '🗳️', 'Casillas', 'admin'], ['bitacora', '🛡️', 'Bitácora', 'admin'],
 ];
 async function rutear() {
   if (!ctx.user) return pantallaLogin();
@@ -306,7 +306,7 @@ async function rutear() {
   conectarBarra();
   const mod = await import('./admin.js');
   const vista = $('#vista');
-  const fn = { panel: mod.vistaPanel, registros: mod.vistaRegistros, usuarios: mod.vistaUsuarios, catalogo: mod.vistaCatalogo, bitacora: mod.vistaBitacora }[ruta] || mod.vistaPanel;
+  const fn = { panel: mod.vistaPanel, registros: mod.vistaRegistros, usuarios: mod.vistaUsuarios, referentes: mod.vistaReferentes, catalogo: mod.vistaCatalogo, bitacora: mod.vistaBitacora }[ruta] || mod.vistaPanel;
   fn(vista, ctx);
 }
 window.addEventListener('hashchange', () => { if (ctx.user && ctx.user.rol !== 'capturador' && ctx.user.acepto_compromiso && !ctx.user.debe_cambiar_pass) rutear(); });
