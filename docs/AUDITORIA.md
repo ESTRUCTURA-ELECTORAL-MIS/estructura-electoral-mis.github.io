@@ -46,3 +46,20 @@ no hay CORS abierto; el código del servidor no se sirve; el Apps Script rechaza
 Se guardan nombre, clave de elector, CURP, domicilio, teléfono y fotos de INE. De la persona registrada solo queda la casilla
 "me dio permiso" (el campo `permiso` siempre es "SÍ"). No hay aviso de privacidad versionado ni regla de cuánto tiempo se guardan los datos.
 Revisar con un abogado.
+
+## Estado de los arreglos (fase 1)
+
+Hechos en la rama `claude/funny-planck-1ax5w6` y probados con el servidor corriendo en local (11 pruebas y la prueba del límite pasan).
+**Todavía no están publicados en producción.**
+
+| # | Arreglo |
+|---|---|
+| 1 | El Worker rechaza cuerpos de más de 20 MB y aplica un límite de 600 peticiones por minuto por conexión (binding `LIMITE` en `wrangler.jsonc`) **antes** de llegar a la base. Ojo: las peticiones rechazadas por el Worker siguen contando para la cuota diaria de Workers. La protección completa de la cuota requiere Workers Paid o un dominio propio con reglas WAF |
+| 2 | El bloqueo de login ahora es por usuario más conexión (10 intentos). Un extraño ya no deja fuera al dueño de la cuenta desde otra conexión. Hay un bloqueo general por usuario solo con 100 fallos repartidos |
+| 3 | IPv6 se agrupa por /64 |
+| 4 | Ya no se escribe cada intento fallido en la bitácora, solo los bloqueos (`login_bloqueado`). La bitácora conserva 50 mil filas en lugar de 5 mil |
+| 6 | Acción `salir`: cerrar sesión invalida el token también en el servidor |
+| 10 | No se puede desactivar ni cambiar de rol al último administrador activo |
+| 11 | La cola hacia Google revisa hasta 3000 tareas (antes 300) y lee solo columnas ligeras |
+| 12 | Se quitó la CSP desactualizada de `index.html` |
+| 13 | Crear el mismo usuario dos veces a la vez da "ya existe" (409) en lugar de error 500 |

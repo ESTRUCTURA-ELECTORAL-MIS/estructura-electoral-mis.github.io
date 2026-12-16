@@ -7,14 +7,33 @@ const cabeceras = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Co
   'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'", 'Referrer-Policy': 'no-referrer' };
 const respuesta = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: cabeceras });
 
+// Dirección del cliente para límites: IPv6 se agrupa por /64 (una sola conexión puede usar miles de direcciones de su /64)
+export function ipLimite(ip) {
+  ip = String(ip || '');
+  if (!ip.includes(':')) return ip;
+  let [izq, der = ''] = ip.toLowerCase().split('::');
+  const a = izq ? izq.split(':') : [], b = der ? der.split(':') : [];
+  const todo = ip.includes('::') ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b] : a;
+  return todo.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+const MAX_CUERPO = 20 * 1024 * 1024; // dos fotos de INE en base64 caben de sobra
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (url.pathname === '/api/exec') {
       if (req.method !== 'POST') return respuesta({ ok: false, status: 405, error: 'Método no permitido' }, 405);
+      if (Number(req.headers.get('Content-Length') || 0) > MAX_CUERPO) return respuesta({ ok: false, status: 413, error: 'La información enviada es demasiado grande' }, 413);
+      const ip = ipLimite(req.headers.get('CF-Connecting-IP'));
+      // Límite por conexión ANTES de llegar a la base: protege la base y su cuota diaria de un ataque desde pocas conexiones.
+      // Es amplio porque muchos celulares de la misma compañía salen por la misma dirección.
+      if (env.LIMITE && ip) {
+        try { const { success } = await env.LIMITE.limit({ key: ip }); if (!success) return respuesta({ ok: false, status: 429, error: 'Demasiadas peticiones desde esta conexión. Espere un minuto.', code: 'LIMITE' }, 429); }
+        catch (e) { console.error('limite', e && e.message); }
+      }
       const base = env.BASE.get(env.BASE.idFromName('principal'));
       const h = new Headers(req.headers);
-      h.set('x-ip-cliente', req.headers.get('CF-Connecting-IP') || '');
+      h.set('x-ip-cliente', ip);
       try { return await base.fetch(new Request(req, { headers: h })); } // el cuerpo pasa directo, sin procesarlo aquí
       catch (e) {
         console.error('base', e && e.message);
@@ -37,6 +56,9 @@ const DIAS_SESION_JEFES = 7; // administradores y coordinadores: ven datos de mu
 const LIMITE_GOOGLE = 20;     // llamadas a Google a la vez (Google acepta ~30 por cuenta; se deja margen)
 const ESPERA_LECTURA = 20000; // si en 20 s no hay turno con Google, el celular lee la INE con su propio lector
 const MAX_FALLOS_IP = 40;    // intentos fallidos por dirección de internet en 15 min (muchos celulares comparten dirección)
+const MAX_FALLOS_USR_IP = 10; // intentos fallidos de un usuario desde una misma conexión: se bloquea solo esa combinación
+const MAX_FALLOS_USR = 100;   // intentos fallidos de un usuario desde cualquier lado (ataque repartido): bloqueo general
+const MAX_BITACORA = 50000;   // filas que se conservan en la bitácora
 const MX_OFFSET = 6 * 3600 * 1000; // Michoacán: UTC-6 todo el año
 
 function fallo(status, msg, code) { const e = new Error(msg); e.status = status; e.code = code; return e; }
@@ -249,6 +271,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       me: { libre: true, f: (u) => ({ user: this.publico(u) }) },
       compromiso: { libre: true, f: (u, d) => this.compromiso(u, d) },
       password: { libre: true, f: (u, d) => this.password(u, d) },
+      // Cerrar sesión: el token deja de servir también en el servidor (y cualquier copia de él)
+      salir: { libre: true, f: (u) => { this.run('UPDATE usuarios SET tv = tv + 1 WHERE id = ?', u.id); this.bitacora(u, 'logout'); return {}; } },
       bootstrap: { f: (u, d) => this.bootstrap(u, d) },
       opciones: { roles: R, f: (u) => this.opciones(u) },
       catalogoImportar: { roles: ['admin'], f: (u, d) => this.catalogoImportar(u, d) },
@@ -284,7 +308,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   bitacora(u, accion, detalle) {
     try {
       this.run('INSERT INTO bitacora (fecha, usuario, accion, detalle, ip) VALUES (?,?,?,?,?)', ahora(), u ? u.usuario : '', accion, detalle ? String(detalle).slice(0, 300) : '', this.ip || '');
-      if (Math.random() < 0.01) this.run('DELETE FROM bitacora WHERE id < (SELECT MAX(id) - 5000 FROM bitacora)');
+      if (Math.random() < 0.01) this.run('DELETE FROM bitacora WHERE id < (SELECT MAX(id) - ? FROM bitacora)', MAX_BITACORA);
     } catch (e) { /* */ }
   }
 
@@ -327,23 +351,29 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 
   async login(d) {
     const usuario = String(d.username || '').trim().toLowerCase().slice(0, 60);
+    const vigente = (x) => (x && x.hasta > Date.now() ? x.n : 0);
+    // Bloqueos: por usuario+conexión (un extraño no puede dejar fuera al dueño de la cuenta desde otra conexión),
+    // por conexión (muchos usuarios probados desde un lugar) y por usuario en general (ataque repartido en muchas conexiones)
+    const kip = this.ip ? 'ip:' + this.ip : '', kui = this.ip ? 'u:' + usuario + '|' + this.ip : '';
     const f = this.uno('SELECT n, hasta FROM fallos WHERE usuario = ?', usuario);
-    if (f && f.n >= 10 && f.hasta > Date.now()) throw fallo(429, 'Demasiados intentos. Espere 15 minutos.');
-    const kip = this.ip ? 'ip:' + this.ip : '';
     const fi = kip ? this.uno('SELECT n, hasta FROM fallos WHERE usuario = ?', kip) : null;
-    if (fi && fi.n >= MAX_FALLOS_IP && fi.hasta > Date.now()) throw fallo(429, 'Demasiados intentos desde esta conexión. Espere 15 minutos.');
+    const fu = kui ? this.uno('SELECT n, hasta FROM fallos WHERE usuario = ?', kui) : null;
+    if (vigente(fi) >= MAX_FALLOS_IP) throw fallo(429, 'Demasiados intentos desde esta conexión. Espere 15 minutos.');
+    if (vigente(fu) >= MAX_FALLOS_USR_IP || vigente(f) >= MAX_FALLOS_USR) throw fallo(429, 'Demasiados intentos. Espere 15 minutos.');
     const r = this.uno('SELECT * FROM usuarios WHERE usuario = ?', usuario);
     const pass = String(d.password || '').slice(0, 200);
     // Si el usuario no existe se hace el mismo cálculo, para no delatar qué usuarios existen por el tiempo de respuesta
     const bien = r ? await passCorrecta(pass, String(r.sal), r.hash) : (await hashPass(pass, 'x'), false);
     if (!r || Number(r.activo) !== 1 || !bien) {
-      const sumar = (k, x) => this.run('INSERT OR REPLACE INTO fallos (usuario, n, hasta) VALUES (?,?,?)', k, x && x.hasta > Date.now() ? x.n + 1 : 1, Date.now() + 15 * 60000);
-      sumar(usuario, f); if (kip) sumar(kip, fi);
+      const sumar = (k, x) => { const n = vigente(x) + 1; this.run('INSERT OR REPLACE INTO fallos (usuario, n, hasta) VALUES (?,?,?)', k, n, Date.now() + 15 * 60000); return n; };
+      const nu = sumar(usuario, f); if (kip) sumar(kip, fi); const nui = kui ? sumar(kui, fu) : 0;
       if (Math.random() < 0.02) this.run('DELETE FROM fallos WHERE hasta < ?', Date.now()); // limpia intentos viejos
-      this.bitacora({ usuario }, 'login_fallido');
+      // A la bitácora solo van los bloqueos (no cada intento): así un ataque no llena la bitácora ni borra lo importante
+      if (r && (nui === MAX_FALLOS_USR_IP || nu === MAX_FALLOS_USR)) this.bitacora({ usuario }, 'login_bloqueado', nu === MAX_FALLOS_USR ? 'muchas conexiones' : 'una conexión');
       throw fallo(401, 'Usuario o contraseña incorrectos');
     }
-    this.run('DELETE FROM fallos WHERE usuario = ?', usuario);
+    if (f) this.run('DELETE FROM fallos WHERE usuario = ?', usuario);
+    if (fu) this.run('DELETE FROM fallos WHERE usuario = ?', kui);
     // Contraseña guardada con el método viejo: se mejora ahora que se conoce
     if (!String(r.hash).startsWith('p2$')) this.run('UPDATE usuarios SET hash = ? WHERE id = ?', await hashPass(pass, String(r.sal)), r.id);
     this.run('UPDATE usuarios SET ultimo_acceso = ? WHERE id = ?', ahora(), r.id);
@@ -1033,7 +1063,11 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     this.run(`INSERT INTO usuarios (usuario, hash, sal, nombre, telefono, rol, distrito, municipio, secciones, distrito_federal, creado, clave) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       usuario, await hashPass(pass, sal), sal, limpio(d.nombre, 100), soloTel(d.telefono), v.rol, v.distrito, v.municipio !== undefined ? v.municipio : v.rol === 'capturador' && !v.estado && d.municipio ? norm(d.municipio) : '',
       v.rol === 'capturador' && !v.estado ? listaSecciones(d.secciones) : '', v.distrito_federal, ahora(), clave);
-    } catch (e) { if (clave && /UNIQUE/i.test(String(e.message))) throw this.claveRepetida(clave); throw e; }
+    } catch (e) {
+      if (/UNIQUE/i.test(String(e.message)) && this.uno('SELECT 1 x FROM usuarios WHERE usuario = ?', usuario)) throw fallo(409, `El usuario "${usuario}" ya existe`);
+      if (clave && /UNIQUE/i.test(String(e.message))) throw this.claveRepetida(clave);
+      throw e;
+    }
     return { username: usuario, password: pass };
   }
   // Valida la clave de elector de un usuario y revisa que no la tenga otro (en cualquier distrito). Obligatoria para capturadores.
@@ -1129,6 +1163,8 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     const v = this.validarUsuario(u, d, ex);
     if (typeof v === 'string') throw fallo(400, v);
     const activo = d.activo === undefined ? (ex.activo ? 1 : 0) : (d.activo ? 1 : 0);
+    if (ex.rol === 'admin' && ex.activo && (v.rol !== 'admin' || !activo) && !this.uno("SELECT 1 x FROM usuarios WHERE rol = 'admin' AND activo = 1 AND id <> ?", ex.id))
+      throw fallo(400, 'Es el único administrador activo: primero dé de alta otro administrador');
     const clave = d.clave !== undefined && String(d.clave || '').trim() ? this.claveUsuario(d.clave, v.rol, ex.id) : (ex.clave || '');
     const municipio = v.municipio !== undefined ? v.municipio : v.rol === 'capturador' && !v.estado ? (d.municipio !== undefined ? (d.municipio ? norm(d.municipio) : '') : ex.municipio) : '';
     const secciones = v.rol === 'capturador' && !v.estado ? (d.secciones !== undefined ? listaSecciones(d.secciones) : ex.secciones) : '';
@@ -1238,14 +1274,15 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     // De cada registro solo va su tarea más vieja (guardar antes que actualizar o borrar).
     while (Date.now() - inicio < 120000) {
       const ahoraMs = Date.now(), vistos = new Set(), lista = [];
-      for (const t of this.q('SELECT id, tipo, uuid, datos, intentos, proximo FROM tareas ORDER BY id LIMIT 300')) {
+      for (const t of this.q('SELECT id, uuid, proximo FROM tareas ORDER BY id LIMIT 3000')) {
         if (vistos.has(t.uuid)) continue;
         vistos.add(t.uuid);
-        if (t.proximo <= ahoraMs) lista.push(t);
+        if (t.proximo <= ahoraMs) lista.push(t.id);
         if (lista.length >= 5) break;
       }
       if (!lista.length) break;
-      await Promise.all(lista.map((t) => this.enviarTarea(t)));
+      const tareas = this.q(`SELECT id, tipo, uuid, datos, intentos, proximo FROM tareas WHERE id IN (${lista.map(() => '?').join(',')})`, ...lista);
+      await Promise.all(tareas.map((t) => this.enviarTarea(t)));
     }
     const sig = this.uno('SELECT MIN(proximo) p FROM tareas');
     if (sig && sig.p) this.programar(Math.max(sig.p, Date.now() + 1500));

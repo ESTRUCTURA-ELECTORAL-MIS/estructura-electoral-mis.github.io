@@ -45,7 +45,7 @@ El filtro de zona se aplica en el servidor: `alcance()` y `enAlcance()` en `serv
 
 ## Configuración (Cloudflare)
 
-Variables en `wrangler.jsonc`: `GOOGLE_URL`.
+Variables en `wrangler.jsonc`: `GOOGLE_URL`. Límite por conexión: binding `LIMITE` (600 peticiones por minuto) en `ratelimits`.
 
 Secretos (`wrangler secret put NOMBRE`; **nunca** en el repo):
 

@@ -1,5 +1,5 @@
 import { html, raw, render, $, toast, num, sec4, rolTxt, fecha, dialogo } from './ui.js';
-import { api, cargarToken, setToken, getToken, configurado } from './api.js';
+import { api, llamar, cargarToken, setToken, getToken, configurado } from './api.js';
 import { kvGet, kvSet, pendientes, pendienteDel, borrarTodo } from './store.js';
 import { iniciarSync, sincronizar, alCambiar } from './sync.js';
 import { iniciarCaptura } from './captura.js';
@@ -83,6 +83,8 @@ function ayuda() {
 async function cerrarSesion() {
   const p = await pendientes();
   if (p.length && !confirm(`Tiene ${p.length} registro(s) sin enviar. Si cierra sesión SE PERDERÁN. ¿Cerrar de todos modos?`)) return;
+  // El servidor invalida la sesión (si hay internet; si no, el token solo se borra del celular)
+  if (navigator.onLine) await llamar('salir').catch(() => {});
   await borrarTodo();
   await setToken(null);
   ctx.user = null; ctx.casillas = [];
