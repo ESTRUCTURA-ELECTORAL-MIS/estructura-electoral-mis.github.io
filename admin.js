@@ -300,7 +300,7 @@ export async function vistaUsuarios(el, ctx) {
   const st = estadoUsuarios;
   const nomFed = new Map((op.federales || []).map((x) => [x.distrito_federal, x.nombre]));
   render(el, html`
-    <div class="fila" style="margin-bottom:12px"><h1 class="crece" style="margin:0">Usuarios</h1>
+    <div class="fila" style="margin-bottom:12px"><h1 class="crece" style="margin:0;min-width:max-content">Usuarios</h1>
       <button class="btn primario" id="nuevo">+ Nuevo</button><button class="btn" id="importar">⬆ Importar CSV</button></div>
     <div class="fila" style="margin-bottom:12px">
       <input type="search" id="buscar" class="crece" placeholder="Buscar por nombre, usuario, municipio o clave de elector…" style="flex:2;min-width:220px">
