@@ -760,6 +760,7 @@ export async function vistaReferentes(el, ctx) {
     st.buscar = $('#r-buscar', el).value; st.filtro = $('#r-filtro', el).value; st.federal = $('#r-fed', el).value;
     const b = st.buscar.trim().toUpperCase();
     const bn = b.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const soloNum = /^[\d\s()+-]+$/.test(b) ? b.replace(/\D/g, '') : '';
     const sinAc = (x) => String(x || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     const enFed = caps.filter((c) => !st.federal || (c.federales || []).includes(Number(st.federal)));
     // Cifras (de la zona elegida)
@@ -777,7 +778,8 @@ export async function vistaReferentes(el, ctx) {
       if (st.filtro === 'cumplieron' && a.cumplio !== 3) return false;
       if (!b) return true;
       const txt = sinAc([c.nombre, c.username, c.municipio, 'D' + c.distrito, ...(c.referentes || []).flatMap((r) => [r.nombre, r.clave, r.telefono])].join(' '));
-      return txt.includes(bn) || txt.replace(/\D/g, '').includes(b.replace(/\D/g, '') || '¬');
+      // Teléfono: si escribe solo números (con espacios o guiones), se busca sin importar el formato
+      return txt.includes(bn) || (soloNum.length >= 4 && (c.referentes || []).concat([c]).some((x) => String(x.telefono || '').includes(soloNum)));
     });
     filas = filas.sort((x, y) => avanceRef(x).cumplio - avanceRef(y).cumplio || String(x.nombre).localeCompare(String(y.nombre)));
     const total = filas.length;
