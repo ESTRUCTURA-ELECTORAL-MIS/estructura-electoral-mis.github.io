@@ -979,7 +979,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
       if (ex && (ex.rol !== 'capturador' || ex.municipio !== u.municipio)) return 'No tiene permiso sobre este usuario';
       // Siempre en su municipio: un distrito de ese municipio, o vacío = todo el municipio
       const dm = d.distrito === undefined && ex ? ex.distrito : d.distrito;
-      const nd = dm === '' || dm == null || /^MUNICIPIO|^TODO/.test(norm(dm)) ? null : parseInt(dm, 10);
+      const nd = dm === '' || dm == null || /^MUNICIPIO|^TODO|^ESTADO|^PRESIDENCIA/.test(norm(dm)) ? null : parseInt(dm, 10);
       if (nd != null && !(nd > 0)) return `Solo puede asignar distritos de ${u.municipio} o todo el municipio`;
       if (nd != null && !this.uno('SELECT 1 x FROM secciones WHERE distrito = ? AND municipio = ? LIMIT 1', nd, u.municipio)) return `El distrito local ${dm} no tiene secciones de ${u.municipio}`;
       return { rol, distrito: nd, distrito_federal: null, municipio: u.municipio };
