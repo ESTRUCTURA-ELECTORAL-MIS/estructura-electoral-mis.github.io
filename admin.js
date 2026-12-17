@@ -339,7 +339,7 @@ export async function vistaUsuarios(el, ctx) {
     render($('#lista', el), html`<div class="tabla-wrap"><table>
       <thead><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Distrito federal</th><th>Zona asignada</th><th>Último acceso</th><th></th></tr></thead>
       <tbody>${filas.map((u) => html`<tr>
-        <td>${u.nombre || '—'} ${u.activo ? '' : html`<span class="etq mal">Inactivo</span>`} ${u.rol === 'capturador' && !u.clave ? html`<span class="etq mal" title="Abra Editar y escriba la clave de elector de su INE">Falta INE</span>` : ''}</td><td class="muted">${u.username}</td>
+        <td>${u.nombre || '—'} ${u.activo ? '' : html`<span class="etq mal">Inactivo</span>`}</td><td class="muted">${u.username}</td>
         <td><span class="etq">${ROL_TXT_U[u.rol] || u.rol}</span></td>
         <td class="small">${u.rol === 'admin' || u.rol === 'estatal' || todoEstado(u) ? 'Todos' : (u.federales || []).length ? (u.federales || []).map((f) => 'DF ' + f).join(', ') : '—'}</td>
         <td class="small">${zonaUsuario(u)}</td>
@@ -460,9 +460,9 @@ function formUsuario(op, ctx, u, recargar) {
     <label class="campo"><span>Nombre completo</span><input type="text" id="u-nombre" value="${u.nombre}"></label>
     <label class="campo"><span>Usuario (para entrar)</span><input type="text" id="u-user" value="${u.username}" ${nuevo ? '' : 'disabled'} autocapitalize="none" placeholder="ej. juan.perez"></label>
     <label class="campo"><span>Teléfono</span><input type="tel" id="u-tel" value="${u.telefono || ''}"></label>
-    <label class="campo"><span>Clave de elector de su INE <span id="u-clave-req">(obligatoria)</span></span>
+    <label class="campo"><span>Clave de elector de su INE <span id="u-clave-req">(opcional)</span></span>
       <input type="text" id="u-clave" value="${u.clave || ''}" maxlength="18" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="Viene en el frente de la credencial" style="font-family:monospace;text-transform:uppercase">
-      <div class="ayuda" id="u-clave-ayuda">Una persona solo puede tener un perfil de capturador en todo el estado.</div></label>
+      <div class="ayuda" id="u-clave-ayuda">Opcional. Si la escribe, esa persona no podrá tener otro perfil en ningún distrito.</div></label>
     ${esAdmin(ctx) ? html`<label class="campo"><span>Rol</span><select id="u-rol">
       <option value="capturador" ${u.rol === 'capturador' ? 'selected' : ''}>Capturador</option>
       <option value="distrito" ${u.rol === 'distrito' ? 'selected' : ''}>Responsable de distrito local</option>
@@ -549,14 +549,12 @@ function formUsuario(op, ctx, u, recargar) {
     alCambiarDist();
   };
   pintarZona();
-  // Clave de elector: obligatoria para capturadores, se revisa al escribirla
+  // Clave de elector: opcional; si se escribe se revisa y no puede repetirse
   const ci = $('#u-clave', d), ca = $('#u-clave-ayuda', d);
-  const rolForm = () => ($('#u-rol', d) ? $('#u-rol', d).value : 'capturador');
   const revisarClave = () => {
     const v = ci.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (ci.value !== v) ci.value = v;
-    $('#u-clave-req', d).textContent = rolForm() === 'capturador' ? '(obligatoria)' : '(opcional)';
-    if (!v) { ca.className = 'ayuda'; ca.textContent = rolForm() === 'capturador' ? 'Una persona solo puede tener un perfil de capturador en todo el estado.' : 'Si la escribe, no podrá darse de alta otra vez como capturador.'; }
+    if (!v) { ca.className = 'ayuda'; ca.textContent = 'Opcional. Si la escribe, esa persona no podrá tener otro perfil en ningún distrito.'; }
     else if (claveValida(v)) { ca.className = 'ayuda ok'; ca.textContent = '✓ Clave con formato correcto'; }
     else { ca.className = 'ayuda mal'; ca.textContent = v.length < 18 ? `Faltan ${18 - v.length} caracteres (son 18)` : 'Revísela: son 6 letras, 8 números, H o M y 3 números'; }
   };
@@ -574,7 +572,6 @@ function formUsuario(op, ctx, u, recargar) {
       clave: ci.value,
     };
     if (body.rol === 'capturador' && $('#u-cand', d) && !$('#u-cand', d).value) { $('#u-cand', d).focus(); return toast('Elija para qué candidatura captura: municipio, distrito local o distrito federal', 'mal'); }
-    if (body.rol === 'capturador' && nuevo && !claveValida(body.clave)) { revisarClave(); ci.focus(); return toast('Escriba bien la clave de elector de la INE del capturador', 'mal'); }
     if (body.clave && !claveValida(body.clave)) { revisarClave(); ci.focus(); return toast('Revise la clave de elector', 'mal'); }
     try {
       if (nuevo) {
@@ -615,7 +612,7 @@ function importarUsuarios(ctx, recargar) {
     ? 'usuario,nombre,distrito,municipio,secciones,telefono,clave_elector\nmaria.cruz,María Cruz,federal,,,4431234569,CRCRMR92031516M300\njuan.perez,Juan Pérez,10,MORELIA,"1001,1002",4431234567,PRPRJN90011516H100'
     : 'usuario,nombre,municipio,secciones,telefono,clave_elector\njuan.perez,Juan Pérez,MORELIA,"1001,1002",4431234567,PRPRJN90011516H100';
   const d = dialogo(String(html`<h2>Importar usuarios (CSV)</h2>
-    <p class="small">Cree cientos de capturadores de una vez. El archivo debe tener estas columnas (la contraseña se genera sola). La <b>clave de elector</b> de la INE es obligatoria para cada capturador y no puede repetirse:</p>
+    <p class="small">Cree cientos de capturadores de una vez. El archivo debe tener estas columnas (la contraseña se genera sola). La <b>clave de elector</b> de la INE es opcional; si la pone, no puede repetirse:</p>
     <pre style="background:var(--fondo);padding:10px;border-radius:10px;overflow:auto;font-size:.8rem">${ejemplo}</pre>
     ${['admin', 'estatal', 'federal'].includes(ctx.user.rol) ? html`<p class="small muted">Candidatura del capturador, en la columna <b>distrito</b>: un número = <b>diputación local</b> (ese distrito local);
       <b>municipio</b> = <b>presidencia municipal</b> (escriba el municipio); <b>federal</b> = <b>diputación federal</b>${ctx.user.rol === 'federal' ? ' (todo su distrito federal)' : ' (escriba el número en distrito_federal)'}${ctx.user.rol === 'federal' ? '' : html`; <b>estado</b> = todo Michoacán`}.</p>` : ''}

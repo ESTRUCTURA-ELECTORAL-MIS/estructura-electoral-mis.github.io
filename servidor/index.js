@@ -1047,10 +1047,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
     } catch (e) { if (clave && /UNIQUE/i.test(String(e.message))) throw this.claveRepetida(clave); throw e; }
     return { username: usuario, password: pass };
   }
-  // Valida la clave de elector de un usuario y revisa que no la tenga otro (en cualquier distrito). Obligatoria para capturadores.
+  // Valida la clave de elector de un usuario y revisa que no la tenga otro (en cualquier distrito). Es opcional.
   claveUsuario(valor, rol, idPropio = 0) {
     const clave = String(valor || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (!clave) { if (rol === 'capturador') throw fallo(400, 'Escriba la clave de elector de la INE del capturador (18 caracteres)'); return ''; }
+    if (!clave) return ''; // opcional; si se escribe, no puede repetirse
     if (!RE_CLAVE.test(clave)) throw fallo(400, `La clave de elector "${clave}" no es válida: son 6 letras, 8 números, H o M y 3 números (18 en total)`);
     if (this.uno('SELECT 1 x FROM usuarios WHERE clave = ? AND id <> ?', clave, idPropio)) throw this.claveRepetida(clave);
     return clave;
