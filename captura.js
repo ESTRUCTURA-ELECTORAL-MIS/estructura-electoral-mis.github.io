@@ -1,5 +1,5 @@
 // Asistente de captura: 1) foto frente  2) foto reverso  3) revisar datos  4) rol, permiso y guardar
-import { html, raw, render, $, $$, toast, sec4, uuid } from './ui.js';
+import { html, raw, render, $, $$, toast, sec4, uuid, ROLES_VISIBLES } from './ui.js';
 import { parseINE, claveValida, curpValida, RE_CURP } from './ine.js';
 import { leerImagen, comprimir } from './ocr.js';
 import { abrirCamara, camaraDisponible } from './camara.js';
@@ -19,7 +19,7 @@ const ROLES = [
   ['RC', 'RC', 'Rep. de casilla'],
   ['RG', 'RG', 'Rep. general'],
   ['apoyo', 'Apoyo', 'Ayuda general'],
-];
+].filter(([v]) => ROLES_VISIBLES.includes(v));
 
 export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
   const s = {

@@ -1,5 +1,5 @@
 :root {
-  /* Colores del Movimiento Independiente del Sombrero */
+  /* Colores de la estructura */
   --rosa-logo: #fe2895;
   --sombrero: #daac5c;
   --azul: #d1106f;        /* rosa para botones (texto blanco legible) */
@@ -61,7 +61,7 @@ a { color: var(--azul-2); }
 .top .titulo { flex: 1; min-width: 0; }
 .top .titulo b { display: block; font-size: 1.05rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .top .titulo small { color: var(--texto-2); font-size: .82rem; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.top-logo { height: 34px; width: auto; flex: none; }
+.top-marca { height: 36px; width: 36px; flex: none; display: block; }
 .top button { background: var(--azul-claro); color: var(--azul-2); border: 0; border-radius: 10px; padding: 8px 12px; font: inherit; font-size: .9rem; }
 .estado-red { font-size: .78rem; padding: 3px 9px; border-radius: 99px; background: #1d7a46; color: #fff; white-space: nowrap; }
 .estado-red.off { background: #b3261e; }
@@ -215,7 +215,7 @@ dialog .dlg-c { padding: 18px; max-height: 85vh; overflow: auto; }
 .fotos-dlg img { width: 100%; border-radius: 8px; }
 
 .compromiso-texto { max-height: 50vh; overflow: auto; background: var(--fondo); border-radius: 12px; padding: 14px; font-size: .95rem; border: 1px solid var(--borde); }
-.login-logo { width: min(300px, 82%); height: auto; margin: 4vh auto 6px; display: block; background: #fff; border-radius: 18px; padding: 10px 14px; }
+.login-marca { width: 96px; height: 96px; margin: 6vh auto 10px; display: block; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
 @media (max-width: 520px) { .grid2 { grid-template-columns: 1fr; } }
 .kpis.tres { grid-template-columns: repeat(3, 1fr); }

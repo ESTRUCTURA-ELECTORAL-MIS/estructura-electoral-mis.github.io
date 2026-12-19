@@ -31,6 +31,10 @@ export default {
 const ROLES = ['firma', 'RC', 'RG', 'apoyo'];
 const RE_CLAVE = /^[A-Z]{6}\d{8}[HMX]\d{3}$/;
 const TIPO_REF = { gubernatura: 'Gubernatura', federal: 'Diputación federal', local: 'Diputación local' };
+// Aspiraciones: cada una arma su propia estructura (sus capturadores) y solo ve lo que capturan ellos
+const ASP = ['asp_federal', 'asp_local', 'asp_municipal'];
+const ASP_TXT = { asp_federal: 'Aspiración a diputación federal', asp_local: 'Aspiración a diputación local', asp_municipal: 'Aspiración al ayuntamiento' };
+const esAsp = (u) => !!u && ASP.includes(u.rol);
 const RE_CURP = /^[A-Z][AEIOUX][A-Z]{2}\d{6}[HMX][A-Z]{2}[B-DF-HJ-NP-TV-Z]{3}[A-Z\d]\d$/;
 const PROCESOS = { 2024: 'Proceso Local 2023-2024', 2025: 'Elección Judicial 2025', 2027: 'Proceso Electoral 2026-2027' };
 const DIAS_SESION = 30;
@@ -212,6 +216,9 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   nombre TEXT NOT NULL, nombre_n TEXT DEFAULT '', telefono TEXT DEFAULT '', clave TEXT DEFAULT '', cumplio INTEGER DEFAULT 0, cumplio_fecha TEXT DEFAULT '',
   nota TEXT DEFAULT '', creado TEXT, actualizado TEXT, por TEXT DEFAULT '', UNIQUE (capturador_id, tipo));
 CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave <> '';`);
+    // Estructura de cada aspiración: el capturador guarda quién lo dio de alta (jefe = id del aspirante; 0 = de la casa)
+    if (!this.sql.exec('PRAGMA table_info(usuarios)').toArray().some((c) => c.name === 'jefe')) this.sql.exec('ALTER TABLE usuarios ADD COLUMN jefe INTEGER DEFAULT 0');
+    this.sql.exec('CREATE INDEX IF NOT EXISTS ix_usr_jefe ON usuarios(jefe) WHERE jefe > 0');
   }
 
   // ------------------------------------------------------------------ entrada
@@ -250,8 +257,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
   }
 
   acciones() {
-    const R = ['admin', 'estatal', 'distrito', 'federal', 'municipal'];
-    const RF = ['admin', 'distrito', 'federal']; // referentes de firmas: solo administradores y encargados de distrito
+    const R = ['admin', 'estatal', 'distrito', 'federal', 'municipal', ...ASP];
+    const RF = ['admin', 'distrito', 'federal', ...ASP]; // referentes de firmas: administradores, encargados de distrito y aspiraciones (solo su estructura)
     return {
       me: { libre: true, f: (u) => ({ user: this.publico(u) }) },
       compromiso: { libre: true, f: (u, d) => this.compromiso(u, d) },
@@ -329,7 +336,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
   normUsuario(r) {
     return { ...r, distrito: r.distrito == null || r.distrito === '' ? null : Number(r.distrito), distrito_federal: Number(r.distrito_federal) || null,
       municipio: r.municipio || '', secciones: r.secciones || '', activo: Number(r.activo) === 1, tv: Number(r.tv) || 0,
-      debe_cambiar: Number(r.debe_cambiar) === 1, acepto_compromiso: !!r.acepto_compromiso };
+      debe_cambiar: Number(r.debe_cambiar) === 1, acepto_compromiso: !!r.acepto_compromiso, jefe: Number(r.jefe) || 0 };
   }
   publico(u) {
     return { id: u.id, username: u.usuario, nombre: u.nombre, rol: u.rol, distrito: u.distrito, municipio: u.municipio || null, distrito_federal: u.distrito_federal || null,
@@ -385,9 +392,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
   // Filtro SQL de la zona que puede ver cada usuario (tablas con columnas distrito, municipio, seccion, distrito_federal)
   alcance(u, a = '') {
     if (u.rol === 'admin' || u.rol === 'estatal' || this.esEstatal(u)) return { w: '1=1', p: [] };
-    if (u.rol === 'federal') return { w: `${a}distrito_federal = ?`, p: [u.distrito_federal || -1] };
-    if (u.rol === 'distrito') return { w: `${a}distrito = ?`, p: [u.distrito ?? -1] };
-    if (u.rol === 'municipal') return { w: `${a}municipio = ?`, p: [u.municipio || '-'] };
+    if (u.rol === 'federal' || u.rol === 'asp_federal') return { w: `${a}distrito_federal = ?`, p: [u.distrito_federal || -1] };
+    if (u.rol === 'distrito' || u.rol === 'asp_local') return { w: `${a}distrito = ?`, p: [u.distrito ?? -1] };
+    if (u.rol === 'municipal' || u.rol === 'asp_municipal') return { w: `${a}municipio = ?`, p: [u.municipio || '-'] };
     // Capturador: su candidatura (distrito federal, distrito local o municipio) y, si tiene, sus secciones
     const w = [], p = [];
     if (u.distrito_federal) { w.push(`${a}distrito_federal = ?`); p.push(u.distrito_federal); }
@@ -398,11 +405,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
     if (!w.length) { w.push(`${a}distrito = ?`); p.push(-1); }
     return { w: w.join(' AND '), p };
   }
-  alcanceRegistros(u, a = 'r.') { return u.rol === 'capturador' ? { w: `${a}capturador_id = ?`, p: [u.id] } : this.alcance(u, a); }
+  alcanceRegistros(u, a = 'r.') {
+    if (u.rol === 'capturador') return { w: `${a}capturador_id = ?`, p: [u.id] };
+    // Aspiración: solo lo que capturó su propia estructura
+    if (esAsp(u)) return { w: `${a}capturador_id IN (SELECT id FROM usuarios WHERE jefe = ?)`, p: [u.id] };
+    return this.alcance(u, a);
+  }
   // Capturador de todo Michoacán: sin distrito ni municipio asignado
   esEstatal(u) { return u.rol === 'capturador' && (u.distrito == null || u.distrito === '') && !u.municipio && !u.distrito_federal; }
   enAlcance(u, x) {
     if (u.rol === 'admin' || u.rol === 'estatal' || this.esEstatal(u)) return true;
+    if (esAsp(u)) return !!this.uno('SELECT 1 x FROM usuarios WHERE id = ? AND jefe = ?', Number(x.capturador_id), u.id);
     if (u.rol === 'federal') return Number(x.distrito_federal) === Number(u.distrito_federal);
     if (u.rol === 'municipal') return !!u.municipio && String(x.municipio) === u.municipio;
     if (u.distrito_federal && Number(x.distrito_federal) !== Number(u.distrito_federal)) return false;
@@ -417,7 +430,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
     if (x.distrito_federal && (x.distrito == null || x.distrito === '')) return Number(x.distrito_federal) === Number(df);
     if (!this.memo.zonasFed) {
       const z = new Set();
-      for (const s of this.q('SELECT DISTINCT distrito_federal df, distrito, municipio FROM secciones WHERE distrito_federal > 0')) { z.add(`${s.df}|${s.distrito}|`); z.add(`${s.df}|${s.distrito}|${s.municipio}`); }
+      for (const s of this.q('SELECT DISTINCT distrito_federal df, distrito, municipio FROM secciones WHERE distrito_federal > 0')) { z.add(`${s.df}|${s.distrito}|`); z.add(`${s.df}|${s.distrito}|${s.municipio}`); z.add(`${s.df}|0|${s.municipio}`); }
       this.memo.zonasFed = z;
     }
     return this.memo.zonasFed.has(`${Number(df)}|${Number(x.distrito)}|${x.municipio || ''}`);
@@ -735,7 +748,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
   filtroRegistros(u, q) {
     const f = this.alcanceRegistros(u);
     const w = [f.w], p = [...f.p];
-    if (q.distrito && ['admin', 'estatal', 'federal'].includes(u.rol)) { w.push('r.distrito = ?'); p.push(Number(q.distrito)); }
+    if (q.distrito && ['admin', 'estatal', 'federal', 'asp_federal'].includes(u.rol)) { w.push('r.distrito = ?'); p.push(Number(q.distrito)); }
     if (q.federal && ['admin', 'estatal'].includes(u.rol)) { w.push('r.distrito_federal = ?'); p.push(Number(q.federal)); }
     if (q.municipio) { w.push('r.municipio = ?'); p.push(String(q.municipio)); }
     if (q.seccion) { w.push('r.seccion = ?'); p.push(Number(q.seccion)); }
@@ -750,7 +763,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
     if (!q.clave && !q.capturador && q.rol !== 'RCsin') {
       if (u.rol === 'capturador') {
         if (!q.municipio && !q.seccion && !q.rol) return (this.uno('SELECT registros FROM agg_capturador WHERE capturador_id = ?', u.id) || { registros: 0 }).registros;
-      } else {
+      } else if (!esAsp(u)) {
         const f = this.alcance(u, 'a.'); const w = [f.w], p = [...f.p];
         if (q.distrito && ['admin', 'estatal', 'federal'].includes(u.rol)) { w.push('a.distrito = ?'); p.push(Number(q.distrito)); }
         if (q.federal && ['admin', 'estatal'].includes(u.rol)) { w.push('a.distrito_federal = ?'); p.push(Number(q.federal)); }
@@ -863,7 +876,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
   // ------------------------------------------------------------------ panel
   panel(u, q) {
     // El tablero se guarda 60 segundos: muchos jefes viéndolo a la vez no cargan la base
-    const k = 'panel|' + [u.rol, u.distrito, u.municipio, u.secciones, u.distrito_federal].join('|') + '|' + JSON.stringify(q);
+    const k = 'panel|' + [u.rol, u.distrito, u.municipio, u.secciones, u.distrito_federal, esAsp(u) ? u.id : ''].join('|') + '|' + JSON.stringify(q);
     const m = this.memo[k];
     let r;
     if (m && m.hasta > Date.now()) r = structuredClone(m.r);
@@ -882,7 +895,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
     const proceso = /^\d{4}$/.test(String(q.proceso || '')) ? String(q.proceso) : '2024';
     const filtros = (a) => {
       const f = this.alcance(u, a); const w = [f.w], p = [...f.p];
-      if (q.distrito && ['admin', 'estatal', 'federal'].includes(u.rol)) { w.push(`${a}distrito = ?`); p.push(Number(q.distrito)); }
+      if (q.distrito && ['admin', 'estatal', 'federal', 'asp_federal'].includes(u.rol)) { w.push(`${a}distrito = ?`); p.push(Number(q.distrito)); }
       if (q.municipio) { w.push(`${a}municipio = ?`); p.push(String(q.municipio)); }
       if (q.federal && ['admin', 'estatal'].includes(u.rol)) { w.push(`${a}distrito_federal = ?`); p.push(Number(q.federal)); }
       return { w: w.join(' AND '), p };
@@ -904,10 +917,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
       MAX(cs.distrito_nombre) nombre, MAX(cs.df_nombre) nombre_federal FROM cas_seccion cs LEFT JOIN rc_seccion rs ON rs.proceso = cs.proceso AND rs.seccion = cs.seccion
       WHERE cs.proceso = ? AND ${fc.w} ${grp('cs.')}`, proceso, ...fc.p);
     const fa = filtros('a.');
-    const regs = this.q(`SELECT ${sel('a.')} SUM(a.registros) registros, SUM(a.rc) rc, SUM(a.rg) rg, SUM(a.rp) rp, SUM(a.firma) firma, SUM(a.apoyo) apoyo
+    // Aspiración: se cuenta solo lo de su estructura (directo de los registros de sus capturadores)
+    const asp = esAsp(u), deEstructura = (a) => (asp ? ` AND ${a}capturador_id IN (SELECT id FROM usuarios WHERE jefe = ${Number(u.id)})` : '');
+    const regs = asp
+      ? this.q(`SELECT ${sel('a.')} COUNT(*) registros, SUM(a.rol = 'RC') rc, SUM(a.rol = 'RG') rg, SUM(a.rol = 'RP') rp, SUM(a.rol = 'firma') firma, SUM(a.rol = 'apoyo') apoyo
+        FROM registros a WHERE ${fa.w}${deEstructura('a.')} ${grp('a.')}`, ...fa.p)
+      : this.q(`SELECT ${sel('a.')} SUM(a.registros) registros, SUM(a.rc) rc, SUM(a.rg) rg, SUM(a.rp) rp, SUM(a.firma) firma, SUM(a.apoyo) apoyo
       FROM agg_seccion a WHERE ${fa.w} ${grp('a.')}`, ...fa.p);
     const fd = filtros('d.');
-    const hoy = this.q(`SELECT ${sel('d.')} SUM(d.n) hoy FROM agg_dia d WHERE d.dia = ? AND ${fd.w} ${grp('d.')}`, hoyMX(), ...fd.p);
+    const hoy = this.q(`SELECT ${sel('d.')} SUM(d.n) hoy FROM agg_dia d WHERE d.dia = ? AND ${fd.w}${deEstructura('d.')} ${grp('d.')}`, hoyMX(), ...fd.p);
     const vacio = (x) => ({ distrito: x.distrito, municipio: x.municipio, seccion: x.seccion, distrito_federal: x.distrito_federal || 0, nombre: x.nombre || '',
       nombre_federal: x.nombre_federal || '', casillas: 0, con_rc: 0, completas: 0, registros: 0, rc: 0, rg: 0, rp: 0, firma: 0, apoyo: 0, hoy: 0 });
     const g = new Map();
@@ -920,6 +938,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
       const fu = u.rol === 'distrito' ? ' AND distrito = ?' : u.rol === 'municipal' ? ' AND municipio = ?' : '';
       let capt = this.q(`SELECT id, distrito, municipio, distrito_federal FROM usuarios WHERE rol = 'capturador' AND activo = 1${fu}`, ...(u.rol === 'distrito' ? [u.distrito] : u.rol === 'municipal' ? [u.municipio] : []));
       if (u.rol === 'federal') capt = capt.filter((x) => this.capturadorEnFederal(x, u.distrito_federal));
+      if (asp) capt = this.q("SELECT id FROM usuarios WHERE rol = 'capturador' AND activo = 1 AND jefe = ?", u.id);
       return { lista: { ...t, capturadores: capt.length, catalogo: this.resumenCatalogo(proceso), proceso, pendientes_google: this.uno('SELECT COUNT(*) n FROM tareas').n } };
     }
     if (nivel === 'federales') lista.sort((a, b) => a.distrito_federal - b.distrito_federal);
@@ -932,6 +951,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
     const hoy = new Map(this.q('SELECT capturador_id, SUM(n) n FROM agg_dia WHERE dia = ? GROUP BY capturador_id', hoyMX()).map((x) => [x.capturador_id, x.n]));
     return this.q(`SELECT u.*, COALESCE(a.registros,0) registros, COALESCE(a.rc,0) rc, a.ultimo FROM usuarios u LEFT JOIN agg_capturador a ON a.capturador_id = u.id
       WHERE u.rol IN ('capturador','distrito','federal')`).map((x) => this.normUsuario(x)).filter((x) => {
+      if (esAsp(u)) return x.rol === 'capturador' && x.jefe === u.id && (!q.distrito || u.rol !== 'asp_federal' || x.distrito === Number(q.distrito) || x.distrito == null);
       if (u.rol === 'federal') return x.rol === 'capturador' && this.capturadorEnFederal(x, ffed) && (!fdist || x.distrito === fdist);
       if (u.rol === 'municipal') return x.rol === 'capturador' && x.municipio === u.municipio;
       if (ffed) return x.rol === 'federal' ? x.distrito_federal === ffed : (x.rol === 'capturador' && this.capturadorEnFederal(x, ffed));
@@ -972,8 +992,35 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
   // ------------------------------------------------------------------ usuarios
   validarUsuario(u, d, ex) {
     const rol = d.rol || (ex && ex.rol);
-    if (!['admin', 'estatal', 'distrito', 'federal', 'municipal', 'capturador'].includes(rol)) return 'Rol inválido';
+    if (!['admin', 'estatal', 'distrito', 'federal', 'municipal', 'capturador', ...ASP].includes(rol)) return 'Rol inválido';
+    if (ex && !this.gestiona(u, ex)) return 'No tiene permiso sobre este usuario';
     if (u.rol === 'estatal' && (rol !== 'capturador' || (ex && ex.rol !== 'capturador'))) return 'Solo puede crear y editar capturadores';
+    // Aspiración: sus capturadores siempre quedan en su zona y en su estructura
+    if (esAsp(u)) {
+      if (rol !== 'capturador') return 'Solo puede crear capturadores';
+      if (u.rol === 'asp_federal') return { rol, distrito: null, distrito_federal: u.distrito_federal, municipio: '', jefe: u.id };
+      if (u.rol === 'asp_local') return { rol, distrito: u.distrito, distrito_federal: null, municipio: '', jefe: u.id };
+      return { rol, distrito: null, distrito_federal: null, municipio: u.municipio, jefe: u.id };
+    }
+    // Perfil de aspiración: lo da el administrador o el responsable de distrito federal (dentro de su distrito federal)
+    if (ASP.includes(rol)) {
+      if (!['admin', 'federal'].includes(u.rol)) return 'Solo el administrador o el responsable de distrito federal pueden dar perfiles de aspiración';
+      const mio = u.rol === 'federal' ? u.distrito_federal : null;
+      const val = (k) => (d[k] !== undefined ? d[k] : ex ? ex[k] : '');
+      if (rol === 'asp_federal') {
+        const df = mio || parseInt(val('distrito_federal'), 10);
+        if (!(df > 0) || !this.uno('SELECT 1 x FROM secciones WHERE distrito_federal = ? LIMIT 1', df)) return 'Seleccione el distrito federal';
+        return { rol, distrito: null, distrito_federal: df, municipio: '' };
+      }
+      if (rol === 'asp_local') {
+        const dl = parseInt(val('distrito'), 10);
+        if (!(dl > 0) || !this.uno(`SELECT 1 x FROM secciones WHERE distrito = ?${mio ? ' AND distrito_federal = ?' : ''} LIMIT 1`, dl, ...(mio ? [mio] : []))) return mio ? 'Seleccione un distrito local de su distrito federal' : 'Seleccione el distrito local';
+        return { rol, distrito: dl, distrito_federal: null, municipio: '' };
+      }
+      const mun = norm(val('municipio'));
+      if (!mun || !this.uno(`SELECT 1 x FROM secciones WHERE municipio = ?${mio ? ' AND distrito_federal = ?' : ''} LIMIT 1`, mun, ...(mio ? [mio] : []))) return mio ? 'Seleccione un municipio de su distrito federal' : 'Seleccione el municipio';
+      return { rol, distrito: null, distrito_federal: null, municipio: mun };
+    }
     if (u.rol === 'municipal') {
       if (rol !== 'capturador') return 'Solo puede crear capturadores';
       if (ex && (ex.rol !== 'capturador' || ex.municipio !== u.municipio)) return 'No tiene permiso sobre este usuario';
@@ -985,8 +1032,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
       return { rol, distrito: nd, distrito_federal: null, municipio: u.municipio };
     }
     if (u.rol === 'distrito' || u.rol === 'federal') {
-      if (rol !== 'capturador') return 'Solo puede crear capturadores';
-      if (ex && (ex.rol !== 'capturador' || (u.rol === 'distrito' ? ex.distrito !== u.distrito : !this.capturadorEnFederal(ex, u.distrito_federal)))) return 'No tiene permiso sobre este usuario';
+      if (rol !== 'capturador') return u.rol === 'federal' ? 'Solo puede crear capturadores y perfiles de aspiración' : 'Solo puede crear capturadores';
+      if (ex && ex.rol !== 'capturador') return 'No tiene permiso sobre este usuario';
     }
     if (rol === 'federal') {
       const df = parseInt(d.distrito_federal === undefined && ex ? ex.distrito_federal : d.distrito_federal, 10);
@@ -1041,9 +1088,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
     const pass = d.password ? String(d.password).slice(0, 200) : passAleatoria();
     const sal = crypto.randomUUID();
     try {
-    this.run(`INSERT INTO usuarios (usuario, hash, sal, nombre, telefono, rol, distrito, municipio, secciones, distrito_federal, creado, clave) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    this.run(`INSERT INTO usuarios (usuario, hash, sal, nombre, telefono, rol, distrito, municipio, secciones, distrito_federal, creado, clave, jefe) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       usuario, await hashPass(pass, sal), sal, limpio(d.nombre, 100), soloTel(d.telefono), v.rol, v.distrito, v.municipio !== undefined ? v.municipio : v.rol === 'capturador' && !v.estado && d.municipio ? norm(d.municipio) : '',
-      v.rol === 'capturador' && !v.estado ? listaSecciones(d.secciones) : '', v.distrito_federal, ahora(), clave);
+      v.rol === 'capturador' && !v.estado ? listaSecciones(d.secciones) : '', v.distrito_federal, ahora(), clave, v.jefe || 0);
     } catch (e) { if (clave && /UNIQUE/i.test(String(e.message))) throw this.claveRepetida(clave); throw e; }
     return { username: usuario, password: pass };
   }
@@ -1058,7 +1105,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
   claveRepetida(clave) {
     const o = this.uno('SELECT usuario, rol, distrito, municipio, distrito_federal, activo FROM usuarios WHERE clave = ?', clave);
     if (!o) return fallo(409, 'Esa clave de elector ya está dada de alta');
-    const zona = o.rol === 'federal' || (o.distrito_federal && o.distrito == null) ? `distrito federal ${o.distrito_federal}` : o.distrito ? `distrito local ${o.distrito}${o.municipio ? ' · ' + o.municipio : ''}`
+    const zona = o.rol === 'asp_municipal' ? o.municipio : o.rol === 'federal' || o.rol === 'asp_federal' || (o.distrito_federal && o.distrito == null) ? `distrito federal ${o.distrito_federal}` : o.distrito ? `distrito local ${o.distrito}${o.municipio ? ' · ' + o.municipio : ''}`
       : o.municipio ? o.municipio : o.rol === 'capturador' ? 'todo el estado' : 'la coordinación';
     const puesto = o.rol === 'capturador' ? 'capturador' : 'responsable';
     return fallo(409, `Esa persona ya tiene perfil de ${puesto} (usuario "${o.usuario}", ${zona}${Number(o.activo) === 1 ? '' : ', desactivado'}). No puede repetirse en otro distrito.`);
@@ -1079,8 +1126,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
     const lista = (set) => [...(set || [])].sort((a, b) => a - b);
     return (x) => {
       if (x.rol === 'admin') return [];
-      if (x.rol === 'federal') return x.distrito_federal ? [x.distrito_federal] : [];
-      if (x.rol === 'distrito') return lista(porDist.get(x.distrito));
+      if (x.rol === 'federal' || x.rol === 'asp_federal') return x.distrito_federal ? [x.distrito_federal] : [];
+      if (x.rol === 'distrito' || x.rol === 'asp_local') return lista(porDist.get(x.distrito));
+      if (x.rol === 'asp_municipal') return lista(porMunSolo.get(x.municipio));
       if (x.rol === 'capturador' && x.distrito_federal && x.distrito == null) return [x.distrito_federal];
       if (x.rol === 'municipal' || (x.distrito == null && x.municipio)) return lista(porMunSolo.get(x.municipio));
       const s = seccionesDe(x);
@@ -1090,15 +1138,26 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
   }
   listaUsuarios(u) {
     const fed = this.federalesDeUsuarios();
-    return { lista: this.q('SELECT * FROM usuarios ORDER BY rol, distrito, nombre').map((x) => this.normUsuario(x)).filter((x) => {
-      if (u.rol === 'admin') return true;
-      if (u.rol === 'estatal') return x.rol === 'capturador';
-      if (u.rol === 'municipal') return x.rol === 'capturador' && x.municipio === u.municipio;
-      if (u.rol === 'federal') return x.rol === 'capturador' && this.capturadorEnFederal(x, u.distrito_federal);
-      return x.rol === 'capturador' && x.distrito === u.distrito;
-    }).map((x) => ({ id: x.id, username: x.usuario, nombre: x.nombre, telefono: x.telefono, rol: x.rol, distrito: x.distrito, municipio: x.municipio,
-      distrito_federal: x.distrito_federal, federales: fed(x), secciones: x.secciones, activo: x.activo ? 1 : 0, last_login: x.ultimo_acceso,
-      created_at: x.creado, acepto_compromiso_at: x.acepto_compromiso || '', clave: x.clave || '' })) };
+    const todos = this.q('SELECT * FROM usuarios ORDER BY rol, distrito, nombre').map((x) => this.normUsuario(x));
+    const jefes = new Map(todos.filter((x) => esAsp(x)).map((x) => [x.id, x]));
+    return { lista: todos.filter((x) => this.gestiona(u, x, fed)).map((x) => {
+      const j = x.jefe ? jefes.get(x.jefe) : null;
+      return { id: x.id, username: x.usuario, nombre: x.nombre, telefono: x.telefono, rol: x.rol, distrito: x.distrito, municipio: x.municipio,
+        distrito_federal: x.distrito_federal, federales: fed(x), secciones: x.secciones, activo: x.activo ? 1 : 0, last_login: x.ultimo_acceso,
+        created_at: x.creado, acepto_compromiso_at: x.acepto_compromiso || '', clave: x.clave || '',
+        jefe: x.jefe || 0, estructura: j ? (j.nombre || j.usuario) : '', estructura_rol: j ? j.rol : '' };
+    }) };
+  }
+  // ¿Puede ver y administrar a este usuario? (lista de usuarios, editar, borrar, nueva contraseña)
+  gestiona(u, x, fed = this.federalesDeUsuarios()) {
+    if (u.rol === 'admin') return true;
+    if (esAsp(u)) return x.rol === 'capturador' && x.jefe === u.id;
+    if (u.rol === 'estatal') return x.rol === 'capturador';
+    if (u.rol === 'municipal') return x.rol === 'capturador' && x.municipio === u.municipio;
+    // El responsable de distrito federal (de la casa) ve todo su distrito federal, también las aspiraciones que hay en él y sus estructuras
+    if (u.rol === 'federal') return (x.rol === 'capturador' && this.capturadorEnFederal(x, u.distrito_federal)) || (esAsp(x) && fed(x).includes(u.distrito_federal));
+    if (u.rol === 'distrito') return x.rol === 'capturador' && x.distrito === u.distrito;
+    return false;
   }
   // ------------------------------------------------------------------ referentes de firmas
   // Cada quien ve los capturadores que ya ve en Usuarios, con sus 3 referentes
@@ -1232,23 +1291,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
     const ex = this.usuario(d.id);
     if (!ex) throw fallo(404, 'No encontrado');
     if (ex.id === u.id) throw fallo(400, 'No puede borrarse a sí mismo');
-    if (u.rol === 'estatal' && ex.rol !== 'capturador') throw fallo(403, 'No tiene permiso');
-    if (u.rol === 'municipal' && (ex.rol !== 'capturador' || ex.municipio !== u.municipio)) throw fallo(403, 'No tiene permiso');
-    if (u.rol === 'distrito' && (ex.rol !== 'capturador' || ex.distrito !== u.distrito)) throw fallo(403, 'No tiene permiso');
-    if (u.rol === 'federal' && (ex.rol !== 'capturador' || !this.capturadorEnFederal(ex, u.distrito_federal))) throw fallo(403, 'No tiene permiso');
+    if (!this.gestiona(u, ex)) throw fallo(403, 'No tiene permiso');
     if (ex.rol === 'admin' && !this.uno("SELECT 1 x FROM usuarios WHERE rol = 'admin' AND activo = 1 AND id <> ?", ex.id)) throw fallo(400, 'No se puede borrar al único administrador');
     this.run('DELETE FROM usuarios WHERE id = ?', ex.id);
     this.run('DELETE FROM referentes WHERE capturador_id = ?', ex.id);
+    if (esAsp(ex)) this.run('UPDATE usuarios SET jefe = 0 WHERE jefe = ?', ex.id); // su estructura queda con la casa
     this.bitacora(u, 'borrar_usuario', `${ex.usuario} (${ex.rol})`);
     return {};
   }
   async resetUsuario(u, d) {
     const ex = this.usuario(d.id);
     if (!ex) throw fallo(404, 'No encontrado');
-    if (u.rol === 'estatal' && ex.rol !== 'capturador') throw fallo(403, 'No tiene permiso');
-    if (u.rol === 'municipal' && (ex.rol !== 'capturador' || ex.municipio !== u.municipio)) throw fallo(403, 'No tiene permiso');
-    if (u.rol === 'distrito' && (ex.rol !== 'capturador' || ex.distrito !== u.distrito)) throw fallo(403, 'No tiene permiso');
-    if (u.rol === 'federal' && (ex.rol !== 'capturador' || !this.capturadorEnFederal(ex, u.distrito_federal))) throw fallo(403, 'No tiene permiso');
+    if (!this.gestiona(u, ex)) throw fallo(403, 'No tiene permiso');
     const pass = passAleatoria(), sal = crypto.randomUUID();
     this.run('UPDATE usuarios SET hash = ?, sal = ?, debe_cambiar = 1, tv = tv + 1 WHERE id = ?', await hashPass(pass, sal), sal, ex.id);
     this.bitacora(u, 'reset_password', ex.usuario);

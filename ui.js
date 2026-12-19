@@ -46,6 +46,9 @@ export const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 export const sec4 = (s) => String(s ?? '').padStart(4, '0');
 // Roles de captura (no hay representantes de partido: la estructura es del candidato independiente)
 export const ROL_TXT = { firma: 'Firma', RC: 'RC', RG: 'RG', apoyo: 'Apoyo' };
+// Por ahora no se dan RC ni RG: solo se capturan ciudadanos (firma / apoyo). Para volver a mostrarlos, cambie a true.
+export const MOSTRAR_RC = false;
+export const ROLES_VISIBLES = Object.keys(ROL_TXT).filter((k) => MOSTRAR_RC || !['RC', 'RG'].includes(k));
 // Para mostrar registros viejos que hubieran quedado con otro rol
 export const rolTxt = (r) => ROL_TXT[r] || String(r || '');
 export const fecha = (s) => {

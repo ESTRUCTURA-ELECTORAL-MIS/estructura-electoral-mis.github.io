@@ -1,5 +1,5 @@
 // Pantallas para administrador y responsable de distrito
-import { html, raw, render, $, $$, toast, num, pct, sec4, ROL_TXT, rolTxt, fecha, dialogo, barra, esc } from './ui.js';
+import { html, raw, render, $, $$, toast, num, pct, sec4, ROL_TXT, rolTxt, fecha, dialogo, barra, esc, MOSTRAR_RC, ROLES_VISIBLES } from './ui.js';
 import { api, descargar, imagenAutenticada } from './api.js';
 import { claveValida } from './ine.js';
 
@@ -16,8 +16,13 @@ async function opciones() {
 }
 const esAdmin = (ctx) => ctx.user.rol === 'admin';
 const veEstado = (ctx) => ['admin', 'estatal'].includes(ctx.user.rol); // ve todo Michoacán (administrador o coordinador estatal)
-const eligeDistrito = (ctx) => ['admin', 'estatal', 'federal'].includes(ctx.user.rol); // puede filtrar por distrito local
-const ROL_TXT_U = { admin: 'Admin', estatal: 'Coordinador estatal', distrito: 'Resp. distrito local', federal: 'Resp. distrito federal', municipal: 'Resp. municipio', capturador: 'Capturador' };
+const eligeDistrito = (ctx) => ['admin', 'estatal', 'federal', 'asp_federal'].includes(ctx.user.rol); // puede filtrar por distrito local
+const ROL_TXT_U = { admin: 'Admin', estatal: 'Coordinador estatal', distrito: 'Resp. distrito local', federal: 'Resp. distrito federal', municipal: 'Resp. municipio',
+  asp_federal: 'Aspiración dip. federal', asp_local: 'Aspiración dip. local', asp_municipal: 'Aspiración ayuntamiento', capturador: 'Capturador' };
+// Aspiraciones: cada una arma su propia estructura de capturadores y solo ve lo que capturan ellos
+const ASP = ['asp_federal', 'asp_local', 'asp_municipal'];
+const esAsp = (u) => ASP.includes(u.rol);
+const ASP_LARGO = { asp_federal: 'Aspiración a la diputación federal', asp_local: 'Aspiración a la diputación local', asp_municipal: 'Aspiración al ayuntamiento (presidencia municipal)' };
 const todoEstado = (u) => u.rol === 'capturador' && (u.distrito == null || u.distrito === '') && !u.municipio && !u.distrito_federal;
 // Candidatura del capturador: municipio (presidencia municipal), distrito local o distrito federal
 const candidatura = (u) => (u.distrito == null || u.distrito === '') ? (u.distrito_federal ? 'federal' : u.municipio ? 'municipio' : 'estado') : 'local';
@@ -28,6 +33,9 @@ const zonaUsuario = (u) => {
   if (u.rol === 'federal') return `Distrito federal ${u.distrito_federal}`;
   if (u.rol === 'municipal') return `Todo el municipio · ${u.municipio}`;
   if (u.rol === 'distrito') return `D${u.distrito}`;
+  if (u.rol === 'asp_federal') return `Distrito federal ${u.distrito_federal}`;
+  if (u.rol === 'asp_local') return `Distrito local ${u.distrito}`;
+  if (u.rol === 'asp_municipal') return `Municipio · ${u.municipio}`;
   const c = candidatura(u);
   if (c === 'federal') return `${CAND_TXT.federal} · DF ${u.distrito_federal}${secs}`;
   if (c === 'municipio') return `${CAND_TXT.municipio} · ${u.municipio}${secs}`;
@@ -49,7 +57,7 @@ const estadoPanel = { distrito: '', municipio: '', tab: 'distritos', buscar: '',
 
 export async function vistaPanel(el, ctx) {
   const st = estadoPanel;
-  if (ctx.user.rol === 'distrito') st.distrito = ctx.user.distrito;
+  if (ctx.user.rol === 'distrito' || ctx.user.rol === 'asp_local') st.distrito = ctx.user.distrito;
   let op;
   try { op = await opciones(); } catch (e) { return render(el, html`<div class="aviso mal">${e.message}</div>`); }
   const procs = (op.resumen.procesos || []).map((p) => p.proceso);
@@ -59,7 +67,8 @@ export async function vistaPanel(el, ctx) {
   }
 
   const tabs = [['distritos', 'Distritos locales'], ['federales', 'Distritos federales'], ['municipios', 'Municipios'], ['secciones', 'Secciones'], ['capturadores', 'Capturadores']]
-    .filter(([k]) => veEstado(ctx) || (ctx.user.rol === 'municipal' ? ['secciones', 'capturadores'].includes(k) : ctx.user.rol === 'federal' ? k !== 'federales' : k !== 'distritos'));
+    .filter(([k]) => veEstado(ctx) || (['municipal', 'asp_municipal'].includes(ctx.user.rol) ? ['secciones', 'capturadores'].includes(k)
+      : ['federal', 'asp_federal'].includes(ctx.user.rol) ? k !== 'federales' : k !== 'distritos'));
   if (!tabs.some(([k]) => k === st.tab)) st.tab = tabs[0][0];
 
   render(el, html`
@@ -72,7 +81,7 @@ export async function vistaPanel(el, ctx) {
       ${eligeDistrito(ctx) ? html`<div class="crece">${selectDistrito(op, st.distrito)}</div>` : ''}
       <div class="crece">${selectMunicipio(op, st.distrito, st.municipio)}</div>
       ${(op.federales || []).length > 1 ? html`<div class="crece"><select id="f-fed"><option value="">Todos los distritos federales</option>${op.federales.map((x) => html`<option value="${x.distrito_federal}" ${String(st.federal) === String(x.distrito_federal) ? 'selected' : ''}>Federal ${x.distrito_federal} · ${x.nombre}</option>`)}</select></div>` : ''}
-      ${(op.resumen.procesos || []).length > 1 ? html`<div class="crece"><select id="f-proc">${op.resumen.procesos.map((p) => html`<option value="${p.proceso}" ${st.proceso === p.proceso ? 'selected' : ''}>Casillas: ${p.nombre}</option>`)}</select></div>` : ''}
+      ${MOSTRAR_RC && (op.resumen.procesos || []).length > 1 ? html`<div class="crece"><select id="f-proc">${op.resumen.procesos.map((p) => html`<option value="${p.proceso}" ${st.proceso === p.proceso ? 'selected' : ''}>Casillas: ${p.nombre}</option>`)}</select></div>` : ''}
     </div>
     <div id="kpis" class="kpis"><div class="kpi hero"><div class="l">Cargando…</div></div></div>
     <div class="pestanas" role="tablist">${tabs.map(([k, t]) => html`<button role="tab" class="${st.tab === k ? 'sel' : ''}" data-tab="${k}">${t}</button>`)}</div>
@@ -93,8 +102,16 @@ export async function vistaPanel(el, ctx) {
   const f = qs({ distrito: eligeDistrito(ctx) ? st.distrito : '', municipio: st.municipio, proceso: st.proceso, federal: veEstado(ctx) ? st.federal : '' });
   try {
     const r = await api('/panel/resumen?' + f);
+    if (!el.isConnected || !$('#kpis', el)) return; // ya se cambió de pantalla
     const cob = pct(r.con_rc, r.casillas);
-    render($('#kpis', el), html`
+    render($('#kpis', el), !MOSTRAR_RC ? html`
+      ${esAsp(ctx.user) ? html`<div class="aviso info" style="grid-column:1/-1">Aquí ve solo lo que captura <b>su estructura</b> (los capturadores que usted dio de alta).</div>` : ''}
+      <div class="kpi hero"><div class="v">${num(r.registros)}</div><div class="l">Ciudadanos registrados</div></div>
+      <div class="kpi"><div class="v">${num(r.hoy)}</div><div class="l">Registros hoy</div></div>
+      <div class="kpi"><div class="v">${num(r.firma)}</div><div class="l">Firma</div></div>
+      <div class="kpi"><div class="v">${num(r.apoyo)}</div><div class="l">Apoyo</div></div>
+      <div class="kpi"><div class="v">${num(r.capturadores)}</div><div class="l">Capturadores activos</div></div>
+      ${r.uso ? usoServidor(r) : ''}` : html`
       <div class="kpi hero">
         <div class="fila"><div class="crece"><div class="v">${num(r.con_rc)} <span class="muted" style="font-size:1.1rem;font-weight:500">de ${num(r.casillas)} casillas con RC${(op.resumen.procesos || []).length > 1 ? ' · ' + nombreProceso(st.proceso) : ''}</span></div>
         <div class="l">Faltan <b>${num(r.faltan)}</b> casillas · ${num(r.completas)} con propietario y suplente</div></div>
@@ -108,18 +125,20 @@ export async function vistaPanel(el, ctx) {
       <div class="kpi"><div class="v">${num(r.firma + r.apoyo)}</div><div class="l">Firma / apoyo</div></div>
       <div class="kpi"><div class="v">${num(r.capturadores)}</div><div class="l">Capturadores activos</div></div>
       ${r.uso ? usoServidor(r) : ''}`);
-  } catch (e) { render($('#kpis', el), html`<div class="aviso mal">${e.message}</div>`); }
+  } catch (e) { if ($('#kpis', el)) render($('#kpis', el), html`<div class="aviso mal">${e.message}</div>`); }
 
   const t = $('#tabla', el);
+  if (!el.isConnected || !t) return;
   render(t, html`<p class="muted">Cargando…</p>`);
   try {
     if (st.tab === 'capturadores') return tablaCapturadores(t, await api('/panel/capturadores?' + qs({ distrito: eligeDistrito(ctx) ? st.distrito : '', federal: veEstado(ctx) ? st.federal : '' })));
     const datos = await api(`/panel/${st.tab}?` + f);
+    if (!t.isConnected) return;
     tablaCobertura(t, datos, st, (fila) => {
       if (st.tab === 'distritos') { st.distrito = fila.distrito; st.tab = 'municipios'; vistaPanel(el, ctx); }
       else if (st.tab === 'federales') { st.federal = fila.distrito_federal || ''; st.tab = 'municipios'; vistaPanel(el, ctx); }
       else if (st.tab === 'municipios') { st.municipio = fila.municipio; st.distrito = eligeDistrito(ctx) ? fila.distrito : st.distrito; st.tab = 'secciones'; vistaPanel(el, ctx); }
-      else dialogoCasillas(fila, st.proceso);
+      else if (MOSTRAR_RC) dialogoCasillas(fila, st.proceso);
     });
   } catch (e) { render(t, html`<div class="aviso mal">${e.message}</div>`); }
 }
@@ -144,8 +163,8 @@ function tablaCobertura(t, datos, st, onClick) {
       const b = st.buscar.toUpperCase();
       filas = filas.filter((x) => String(x.seccion ?? '').padStart(4, '0').includes(b) || (x.municipio || '').includes(b) || (x.nombre || '').includes(b) || String(x.distrito) === b);
     }
-    if (st.soloFaltan) filas = filas.filter((x) => x.faltan > 0);
-    const tot = filas.reduce((a, x) => ({ c: a.c + x.casillas, r: a.r + x.con_rc, g: a.g + x.registros }), { c: 0, r: 0, g: 0 });
+    if (st.soloFaltan && MOSTRAR_RC) filas = filas.filter((x) => x.faltan > 0);
+    const tot = filas.reduce((a, x) => ({ c: a.c + x.casillas, r: a.r + x.con_rc, g: a.g + x.registros, f: a.f + (x.firma || 0), a: a.a + (x.apoyo || 0), h: a.h + (x.hoy || 0) }), { c: 0, r: 0, g: 0, f: 0, a: 0, h: 0 });
     render($('#cuerpo', t), html`
       <div class="tabla-wrap"><table>
         <thead><tr>
@@ -153,32 +172,35 @@ function tablaCobertura(t, datos, st, onClick) {
           ${nivel === 'federales' ? html`<th>Distrito federal</th>` : ''}
           ${nivel !== 'distritos' && nivel !== 'federales' ? html`<th>Municipio</th>` : ''}
           ${nivel === 'secciones' ? html`<th>Sección</th>` : ''}
-          <th class="num">Casillas</th><th class="num">Con RC</th><th class="num">Faltan</th><th style="min-width:110px">Avance</th>
-          <th class="num">Registros</th><th class="num">RC</th><th class="num">RG</th>
+          ${MOSTRAR_RC ? html`<th class="num">Casillas</th><th class="num">Con RC</th><th class="num">Faltan</th><th style="min-width:110px">Avance</th>
+          <th class="num">Registros</th><th class="num">RC</th><th class="num">RG</th>`
+          : html`<th class="num">Ciudadanos</th><th class="num">Firma</th><th class="num">Apoyo</th><th class="num">Hoy</th>`}
         </tr></thead>
         <tbody>${filas.map((x, i) => html`<tr class="click" data-i="${datos.indexOf(x)}">
           ${nivel === 'distritos' ? html`<td><b>${x.distrito}</b> ${x.nombre}</td>` : ''}
           ${nivel === 'federales' ? html`<td>${x.distrito_federal ? html`<b>${x.distrito_federal}</b> ${x.nombre_federal}` : 'Sin dato'}</td>` : ''}
           ${nivel !== 'distritos' && nivel !== 'federales' ? html`<td>${x.municipio}${nivel === 'municipios' ? html` <span class="muted small">D${x.distrito}</span>` : ''}</td>` : ''}
           ${nivel === 'secciones' ? html`<td><b>${sec4(x.seccion)}</b></td>` : ''}
-          <td class="num">${num(x.casillas)}</td><td class="num">${num(x.con_rc)}</td>
+          ${MOSTRAR_RC ? html`<td class="num">${num(x.casillas)}</td><td class="num">${num(x.con_rc)}</td>
           <td class="num">${x.faltan ? html`<b>${num(x.faltan)}</b>` : html`<span class="etq ok">✓ 0</span>`}</td>
           <td><div class="fila" style="gap:6px;flex-wrap:nowrap">${barra(x.con_rc, x.casillas)}<span class="small muted">${pct(x.con_rc, x.casillas)}%</span></div></td>
-          <td class="num">${num(x.registros)}</td><td class="num">${num(x.rc)}</td><td class="num">${num(x.rg)}</td>
+          <td class="num">${num(x.registros)}</td><td class="num">${num(x.rc)}</td><td class="num">${num(x.rg)}</td>`
+          : html`<td class="num"><b>${num(x.registros)}</b></td><td class="num">${num(x.firma)}</td><td class="num">${num(x.apoyo)}</td><td class="num">${num(x.hoy)}</td>`}
         </tr>`)}</tbody>
         <tfoot><tr><td colspan="${nivel === 'secciones' ? 2 : 1}"><b>Total (${num(filas.length)})</b></td>
-          <td class="num"><b>${num(tot.c)}</b></td><td class="num"><b>${num(tot.r)}</b></td><td class="num"><b>${num(tot.c - tot.r)}</b></td>
-          <td><span class="small muted">${pct(tot.r, tot.c)}%</span></td><td class="num"><b>${num(tot.g)}</b></td><td colspan="3"></td></tr></tfoot>
+          ${MOSTRAR_RC ? html`<td class="num"><b>${num(tot.c)}</b></td><td class="num"><b>${num(tot.r)}</b></td><td class="num"><b>${num(tot.c - tot.r)}</b></td>
+          <td><span class="small muted">${pct(tot.r, tot.c)}%</span></td><td class="num"><b>${num(tot.g)}</b></td><td colspan="3"></td>`
+          : html`<td class="num"><b>${num(tot.g)}</b></td><td class="num"><b>${num(tot.f)}</b></td><td class="num"><b>${num(tot.a)}</b></td><td class="num"><b>${num(tot.h)}</b></td>`}</tr></tfoot>
       </table></div>
-      <p class="small muted">${nivel === 'secciones' ? 'Toque una sección para ver sus casillas.' : 'Toque una fila para ver el detalle.'}</p>`);
+      <p class="small muted">${nivel === 'secciones' ? (MOSTRAR_RC ? 'Toque una sección para ver sus casillas.' : '') : 'Toque una fila para ver el detalle.'}</p>`);
     $$('tr[data-i]', t).forEach((tr) => (tr.onclick = () => onClick(datos[tr.dataset.i])));
   };
   render(t, html`<div class="fila" style="margin-bottom:10px">
       <input type="search" class="crece" id="buscar" placeholder="Buscar ${nivel === 'secciones' ? 'sección o municipio' : 'municipio'}…" value="${st.buscar}" style="flex:1">
-      <label class="fila small" style="gap:6px"><input type="checkbox" id="faltan" ${st.soloFaltan ? 'checked' : ''} style="width:22px;height:22px"> Solo con faltantes</label>
+      ${MOSTRAR_RC ? html`<label class="fila small" style="gap:6px"><input type="checkbox" id="faltan" ${st.soloFaltan ? 'checked' : ''} style="width:22px;height:22px"> Solo con faltantes</label>` : ''}
     </div><div id="cuerpo"></div>`);
   $('#buscar', t).oninput = (e) => { st.buscar = e.target.value.trim(); pintar(); };
-  $('#faltan', t).onchange = (e) => { st.soloFaltan = e.target.checked; pintar(); };
+  const fl = $('#faltan', t); if (fl) fl.onchange = (e) => { st.soloFaltan = e.target.checked; pintar(); };
   pintar();
 }
 
@@ -194,11 +216,11 @@ async function dialogoCasillas(fila, proceso) {
 
 function tablaCapturadores(t, rows) {
   render(t, html`<div class="tabla-wrap"><table>
-    <thead><tr><th>Nombre</th><th>Usuario</th><th>Zona</th><th class="num">Hoy</th><th class="num">Registros</th><th class="num">RC</th><th>Último</th></tr></thead>
+    <thead><tr><th>Nombre</th><th>Usuario</th><th>Zona</th><th class="num">Hoy</th><th class="num">Registros</th>${MOSTRAR_RC ? html`<th class="num">RC</th>` : ''}<th>Último</th></tr></thead>
     <tbody>${rows.map((r) => html`<tr>
       <td>${r.nombre || '—'} ${r.activo ? '' : html`<span class="etq mal">Inactivo</span>`} ${r.rol === 'distrito' || r.rol === 'federal' ? html`<span class="etq">Resp.</span>` : ''}</td>
-      <td class="muted">${r.username}</td><td class="small">${r.rol === 'federal' || (r.distrito == null && r.distrito_federal) ? 'Federal ' + r.distrito_federal : r.distrito == null ? (r.municipio ? 'Todo el municipio' : 'Todo el estado') : 'D' + r.distrito}${r.municipio ? ' · ' + r.municipio : ''}</td>
-      <td class="num">${num(r.hoy)}</td><td class="num"><b>${num(r.registros)}</b></td><td class="num">${num(r.rc)}</td>
+      <td class="muted">${r.username}</td><td class="small">${zonaUsuario(r)}</td>
+      <td class="num">${num(r.hoy)}</td><td class="num"><b>${num(r.registros)}</b></td>${MOSTRAR_RC ? html`<td class="num">${num(r.rc)}</td>` : ''}
       <td class="small muted">${r.ultimo ? fecha(r.ultimo) : 'nunca'}</td></tr>`)}</tbody>
   </table></div>
   <p class="small muted">${num(rows.length)} usuarios · ${num(rows.reduce((a, r) => a + r.registros, 0))} registros en total.</p>`);
@@ -216,7 +238,7 @@ export async function vistaRegistros(el, ctx) {
     <div class="tarjeta" style="padding:12px">
       <div class="fila">
         ${eligeDistrito(ctx) ? html`<div class="crece" style="min-width:180px">${selectDistrito(op, st.distrito)}</div>` : ''}
-        <select id="f-rol" class="crece" style="min-width:120px;flex:1"><option value="">Todos los roles</option>${Object.entries(ROL_TXT).map(([k, v]) => html`<option value="${k}" ${st.rol === k ? 'selected' : ''}>${v}</option>`)}<option value="RCsin" ${st.rol === 'RCsin' ? 'selected' : ''}>RC sin casilla</option></select>
+        <select id="f-rol" class="crece" style="min-width:120px;flex:1"><option value="">Todos los roles</option>${ROLES_VISIBLES.map((k) => html`<option value="${k}" ${st.rol === k ? 'selected' : ''}>${ROL_TXT[k]}</option>`)}${MOSTRAR_RC ? html`<option value="RCsin" ${st.rol === 'RCsin' ? 'selected' : ''}>RC sin casilla</option>` : ''}</select>
         <input type="tel" inputmode="numeric" id="f-sec" placeholder="Sección" maxlength="4" value="${st.seccion}" style="max-width:120px">
         <input type="search" id="f-clave" class="mono" placeholder="Buscar clave de elector" maxlength="18" value="${st.clave}" style="flex:2;min-width:200px">
         <button class="btn primario" id="buscar">Buscar</button>
@@ -242,10 +264,10 @@ export async function vistaRegistros(el, ctx) {
       render(L, html`
         <p class="muted small">${num(r.total)} registros${r.total ? ` · página ${st.page} de ${paginas}` : ''}</p>
         ${r.registros.length ? html`<div class="tabla-wrap"><table>
-          <thead><tr><th>Folio</th><th>Nombre</th><th>Clave de elector</th><th>Secc.</th><th>Casilla</th><th>Rol</th><th>Capturador</th><th>Fecha</th></tr></thead>
+          <thead><tr><th>Folio</th><th>Nombre</th><th>Clave de elector</th><th>Secc.</th>${MOSTRAR_RC ? html`<th>Casilla</th>` : ''}<th>Rol</th><th>Capturador</th><th>Fecha</th></tr></thead>
           <tbody>${r.registros.map((x, i) => html`<tr class="click" data-i="${i}">
             <td class="muted">${x.folio}</td><td><b>${x.nombre} ${x.paterno} ${x.materno}</b></td><td class="mono small">${x.clave}</td>
-            <td>${sec4(x.seccion)}</td><td>${x.casilla_tipo || '—'}</td>
+            <td>${sec4(x.seccion)}</td>${MOSTRAR_RC ? html`<td>${x.casilla_tipo || '—'}</td>` : ''}
             <td><span class="etq">${rolTxt(x.rol)}</span> ${x.calidad ? html`<span class="small muted">${x.calidad}</span>` : ''}</td>
             <td class="small">${x.capturador}</td><td class="small muted">${fecha(x.created_at)}</td></tr>`)}</tbody></table></div>
           <div class="fila" style="margin-top:10px;justify-content:center">
@@ -271,10 +293,12 @@ function detalleRegistro(x, ctx, recargar) {
     ${x.tiene_fotos ? html`<div class="fotos-dlg" id="fotos"><button class="btn" id="ver-fotos">Ver fotos de la INE</button></div>` : html`<p class="small muted">Sin fotos</p>`}
     ${esAdmin(ctx) && x.carpeta ? html`<p><a class="btn chico" href="${x.carpeta}" target="_blank" rel="noopener">📁 Abrir expediente en Google Drive</a></p>` : ''}
     <hr style="border:0;border-top:1px solid var(--borde);margin:16px 0">
-    <label class="campo"><span>Rol</span><select id="e-rol">${Object.entries(ROL_TXT).map(([k, v]) => html`<option value="${k}" ${x.rol === k ? 'selected' : ''}>${v}</option>`)}</select></label>
+    <label class="campo"><span>Rol</span><select id="e-rol">${Object.entries(ROL_TXT).filter(([k]) => ROLES_VISIBLES.includes(k) || x.rol === k).map(([k, v]) => html`<option value="${k}" ${x.rol === k ? 'selected' : ''}>${v}</option>`)}</select></label>
+    <div ${MOSTRAR_RC || ['RC', 'RG'].includes(x.rol) ? '' : 'hidden'}>
     <label class="campo"><span>Propietario / suplente</span><select id="e-cal"><option value="">—</option>
       <option value="propietario" ${x.calidad === 'propietario' ? 'selected' : ''}>Propietario</option><option value="suplente" ${x.calidad === 'suplente' ? 'selected' : ''}>Suplente</option></select></label>
     <label class="campo"><span>Casilla</span><select id="e-cas"><option value="">Sin casilla</option>${cas.map((c) => html`<option value="${c.id}" ${x.casilla_id === c.id ? 'selected' : ''}>${sec4(c.seccion)} ${c.tipo} · ${nombreProceso(procesoDe(c))} · ${c.ubicacion}</option>`)}</select></label>
+    </div>
     <label class="campo"><span>Teléfono</span><input type="tel" id="e-tel" value="${x.telefono || ''}"></label>
     <div class="acciones-pie"><button class="btn" id="cerrar">Cerrar</button><button class="btn primario" id="guardar">Guardar cambios</button></div>
     ${esAdmin(ctx) ? html`<p></p><button class="btn bloque peligro" id="borrar">Borrar registro</button>` : ''}`));
@@ -314,16 +338,17 @@ export async function vistaUsuarios(el, ctx) {
     <div class="fila" style="margin-bottom:12px"><h1 class="crece" style="margin:0;min-width:max-content">Usuarios</h1>
       <button class="btn primario" id="nuevo">+ Nuevo</button><button class="btn" id="importar">⬆ Importar CSV</button></div>
     <div class="fila" style="margin-bottom:12px">
-      <input type="search" id="buscar" class="crece" placeholder="Buscar por nombre, usuario, municipio o clave de elector…" style="flex:2;min-width:220px">
-      <select id="f-rol" style="flex:1;min-width:160px"><option value="">Todos los roles</option>${Object.entries(ROL_TXT_U).map(([k, v]) => html`<option value="${k}" ${st.rol === k ? 'selected' : ''}>${v}</option>`)}</select>
+      <input type="search" id="buscar" class="crece" placeholder="Buscar por nombre, usuario, municipio, estructura o clave…" style="flex:2;min-width:220px">
+      <select id="f-rol" style="flex:1;min-width:160px"><option value="">Todos los roles</option>${Object.entries(ROL_TXT_U).filter(([k]) => esAdmin(ctx) || k === 'capturador' || (ctx.user.rol === 'federal' && ASP.includes(k))).map(([k, v]) => html`<option value="${k}" ${st.rol === k ? 'selected' : ''}>${v}</option>`)}</select>
     </div>
+    ${esAsp(ctx.user) ? html`<div class="aviso info" style="margin-bottom:12px">Aquí da de alta a <b>su estructura</b>: sus capturadores. Todos capturan en ${zonaUsuario(ctx.user)} y usted solo ve lo que ellos registran.</div>` : ''}
     <div id="porfed"></div>
     <div id="lista"><p class="muted">Cargando…</p></div>`);
   let usuarios = [];
   const pintar = () => {
     const b = $('#buscar', el).value.trim().toUpperCase();
     st.rol = $('#f-rol', el).value;
-    const base = usuarios.filter((u) => (!b || `${u.nombre} ${u.username} ${u.municipio || ''} D${u.distrito} ${u.clave || ''}`.toUpperCase().includes(b)) && (!st.rol || u.rol === st.rol));
+    const base = usuarios.filter((u) => (!b || `${u.nombre} ${u.username} ${u.municipio || ''} D${u.distrito} ${u.clave || ''} ${u.estructura || ''}`.toUpperCase().includes(b)) && (!st.rol || u.rol === st.rol));
     // Conteo de capturadores por distrito federal (botones que filtran)
     const cuenta = new Map();
     base.filter((u) => u.rol === 'capturador').forEach((u) => (u.federales || []).forEach((f) => cuenta.set(f, (cuenta.get(f) || 0) + 1)));
@@ -342,7 +367,7 @@ export async function vistaUsuarios(el, ctx) {
         <td>${u.nombre || '—'} ${u.activo ? '' : html`<span class="etq mal">Inactivo</span>`}</td><td class="muted">${u.username}</td>
         <td><span class="etq">${ROL_TXT_U[u.rol] || u.rol}</span></td>
         <td class="small">${u.rol === 'admin' || u.rol === 'estatal' || todoEstado(u) ? 'Todos' : (u.federales || []).length ? (u.federales || []).map((f) => 'DF ' + f).join(', ') : '—'}</td>
-        <td class="small">${zonaUsuario(u)}</td>
+        <td class="small">${zonaUsuario(u)}${u.estructura ? html`<br><span class="etq">Estructura de ${u.estructura}</span>` : ''}</td>
         <td class="small muted">${u.last_login ? fecha(u.last_login) : 'nunca'}</td>
         <td><button class="btn chico" data-edit="${u.id}">Editar</button></td></tr>`)}</tbody></table></div>
       <p class="small muted">${num(filas.length)} de ${num(usuarios.length)} usuarios${st.federal ? ` · Distrito federal ${st.federal}` : ''}</p>`);
@@ -463,13 +488,19 @@ function formUsuario(op, ctx, u, recargar) {
     <label class="campo"><span>Clave de elector de su INE <span id="u-clave-req">(opcional)</span></span>
       <input type="text" id="u-clave" value="${u.clave || ''}" maxlength="18" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="Viene en el frente de la credencial" style="font-family:monospace;text-transform:uppercase">
       <div class="ayuda" id="u-clave-ayuda">Opcional. Si la escribe, esa persona no podrá tener otro perfil en ningún distrito.</div></label>
-    ${esAdmin(ctx) ? html`<label class="campo"><span>Rol</span><select id="u-rol">
-      <option value="capturador" ${u.rol === 'capturador' ? 'selected' : ''}>Capturador</option>
-      <option value="distrito" ${u.rol === 'distrito' ? 'selected' : ''}>Responsable de distrito local</option>
-      <option value="federal" ${u.rol === 'federal' ? 'selected' : ''}>Responsable de distrito federal</option>
-      <option value="municipal" ${u.rol === 'municipal' ? 'selected' : ''}>Responsable de municipio</option>
-      <option value="estatal" ${u.rol === 'estatal' ? 'selected' : ''}>Coordinador estatal (crea capturadores y ve todo el estado; no es administrador)</option>
-      <option value="admin" ${u.rol === 'admin' ? 'selected' : ''}>Administrador</option></select></label>` : ''}
+    ${esAdmin(ctx) || (ctx.user.rol === 'federal' && (nuevo || esAsp(u))) ? html`<label class="campo"><span>Tipo de perfil</span><select id="u-rol">
+      ${(nuevo || u.rol === 'capturador') ? html`<option value="capturador" ${u.rol === 'capturador' ? 'selected' : ''}>Capturador</option>` : ''}
+      <optgroup label="Aspiraciones (cada una con su propia estructura)">
+        <option value="asp_federal" ${u.rol === 'asp_federal' ? 'selected' : ''}>Aspiración a diputación federal</option>
+        <option value="asp_local" ${u.rol === 'asp_local' ? 'selected' : ''}>Aspiración a diputación local</option>
+        <option value="asp_municipal" ${u.rol === 'asp_municipal' ? 'selected' : ''}>Aspiración al ayuntamiento</option>
+      </optgroup>
+      ${esAdmin(ctx) ? html`<optgroup label="De la casa">
+        <option value="federal" ${u.rol === 'federal' ? 'selected' : ''}>Responsable de distrito federal (ve todo su distrito)</option>
+        <option value="distrito" ${u.rol === 'distrito' ? 'selected' : ''}>Responsable de distrito local</option>
+        <option value="municipal" ${u.rol === 'municipal' ? 'selected' : ''}>Responsable de municipio</option>
+        <option value="estatal" ${u.rol === 'estatal' ? 'selected' : ''}>Coordinador estatal (crea capturadores y ve todo el estado; no es administrador)</option>
+        <option value="admin" ${u.rol === 'admin' ? 'selected' : ''}>Administrador (ve todo)</option></optgroup>` : ''}</select></label>` : ''}
     <div id="zona"></div>
     ${nuevo ? '' : html`<label class="permiso ${u.activo ? 'sel' : ''}"><input type="checkbox" id="u-activo" ${u.activo ? 'checked' : ''}><span><b>Activo</b> (si lo desactiva ya no podrá entrar)</span></label>`}
     <div class="acciones-pie"><button class="btn" id="cancelar">Cancelar</button><button class="btn primario" id="guardar">${nuevo ? 'Crear' : 'Guardar'}</button></div>
@@ -490,7 +521,18 @@ function formUsuario(op, ctx, u, recargar) {
     const cand = $('#u-cand', d) ? $('#u-cand', d).value : (!nuevo && u.rol === 'capturador' ? candidatura(u) : '');
     const distLocal = $('#u-dist', d) ? $('#u-dist', d).value : (u.distrito ?? '');
     const dfv = $('#u-df', d) ? $('#u-df', d).value : (u.distrito_federal || '');
-    if (rol === 'federal') return render($('#zona', d), html`<label class="campo"><span>Distrito federal</span>${selectFederal(op, dfv)}</label>`);
+    if (rol === 'federal') return render($('#zona', d), html`<label class="campo"><span>Distrito federal</span>${selectFederal(op, dfv)}</label>
+      <div class="aviso">El responsable de distrito federal es de la casa: ve <b>todo</b> su distrito federal (también lo que capturan las aspiraciones que hay en él), da de alta capturadores y da los perfiles de aspiración de su distrito.</div>`);
+    if (esAsp({ rol })) {
+      const expl = html`<div class="aviso">Esta persona arma <b>su propia estructura</b>: da de alta a sus capturadores y <b>solo ve lo que capturan ellos</b>. No ve lo de otras aspiraciones ni lo de la casa.</div>`;
+      if (rol === 'asp_federal') {
+        return render($('#zona', d), ctx.user.rol === 'federal'
+          ? html`<div class="ayuda" style="margin-bottom:10px">Distrito federal <b>${ctx.user.distrito_federal}</b> (el suyo)</div>${expl}`
+          : html`<label class="campo"><span>Distrito federal</span>${selectFederal(op, dfv)}</label>${expl}`);
+      }
+      if (rol === 'asp_local') return render($('#zona', d), html`<label class="campo"><span>Distrito local</span>${selectDistrito(op, distLocal, 'u-dist', 'Seleccione…')}</label>${expl}`);
+      return render($('#zona', d), html`<label class="campo"><span>Municipio</span>${selectMunicipio(op, '', mun, 'u-mun', 'Seleccione…')}</label>${expl}`);
+    }
     if (rol === 'estatal') return render($('#zona', d), html`<div class="aviso">El coordinador estatal ve el panel y los registros de todo Michoacán y puede crear capturadores en cualquier distrito. No puede cargar casillas, borrar registros ni crear administradores.</div>`);
     if (rol === 'municipal') {
       return render($('#zona', d), html`<label class="campo"><span>Municipio</span>${selectMunicipio(op, '', mun, 'u-mun', 'Seleccione…')}</label>
@@ -499,6 +541,11 @@ function formUsuario(op, ctx, u, recargar) {
     if (rol === 'admin') return render($('#zona', d), '');
     if (rol === 'distrito') return render($('#zona', d), html`<label class="campo"><span>Distrito local</span>${selectDistrito(op, distLocal, 'u-dist', 'Seleccione…')}</label>`);
     // --- Capturador ---
+    // Lo crea una aspiración: siempre en su zona y en su estructura
+    if (esAsp(ctx.user)) {
+      render($('#zona', d), html`<div class="ayuda" style="margin-bottom:10px">Capturará para: <b>${ASP_LARGO[ctx.user.rol]} · ${zonaUsuario(ctx.user)}</b></div>${campoSecciones}`);
+      return;
+    }
     // Lo crea un responsable de municipio: siempre en su municipio
     if (ctx.user.rol === 'municipal') {
       const dists = op.distritos;
@@ -608,6 +655,8 @@ function importarUsuarios(ctx, recargar) {
     ? 'usuario,nombre,distrito,municipio,secciones,telefono,distrito_federal,clave_elector\njuan.perez,Juan Pérez,10,MORELIA,"1001,1002",4431234567,,PRPRJN90011516H100\npedro.sosa,Pedro Sosa,municipio,ZAMORA,,4431234570,,SSSSPD85041516H400\nmaria.cruz,María Cruz,federal,,,4431234569,5,CRCRMR92031516M300\nluis.mora,Luis Mora,estado,,,4431234568,,MRMRLS88021216H200'
     : ctx.user.rol === 'municipal'
     ? 'usuario,nombre,distrito,secciones,telefono,clave_elector\njuan.perez,Juan Pérez,,"1001,1002",4431234567,PRPRJN90011516H100\nluis.mora,Luis Mora,10,,4431234568,MRMRLS88021216H200'
+    : esAsp(ctx.user)
+    ? 'usuario,nombre,secciones,telefono,clave_elector\njuan.perez,Juan Pérez,,4431234567,PRPRJN90011516H100\nluis.mora,Luis Mora,"1001,1002",4431234568,'
     : ctx.user.rol === 'federal'
     ? 'usuario,nombre,distrito,municipio,secciones,telefono,clave_elector\nmaria.cruz,María Cruz,federal,,,4431234569,CRCRMR92031516M300\njuan.perez,Juan Pérez,10,MORELIA,"1001,1002",4431234567,PRPRJN90011516H100'
     : 'usuario,nombre,municipio,secciones,telefono,clave_elector\njuan.perez,Juan Pérez,MORELIA,"1001,1002",4431234567,PRPRJN90011516H100';

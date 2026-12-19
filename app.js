@@ -1,4 +1,4 @@
-import { html, raw, render, $, toast, num, sec4, rolTxt, fecha, dialogo } from './ui.js';
+import { html, raw, render, $, toast, num, sec4, rolTxt, fecha, dialogo, MOSTRAR_RC } from './ui.js';
 import { api, cargarToken, setToken, getToken, configurado } from './api.js';
 import { kvGet, kvSet, pendientes, pendienteDel, borrarTodo } from './store.js';
 import { iniciarSync, sincronizar, alCambiar } from './sync.js';
@@ -7,6 +7,8 @@ import { precargarLector } from './ocr.js';
 import { COMPROMISO } from './compromiso.js';
 
 const app = document.getElementById('app');
+// Distintivo sin logotipos: urna con palomita en los colores de siempre
+const MARCA = '<svg viewBox="0 0 64 64" width="100%" height="100%"><rect width="64" height="64" rx="14" fill="#d1106f"/><rect x="15" y="25" width="34" height="25" rx="3" fill="#fff"/><rect x="22" y="12" width="20" height="18" rx="2" fill="#fde3f0" transform="rotate(-8 32 21)"/><rect x="20" y="27" width="24" height="3" rx="1.5" fill="#d1106f"/><path d="M25 39l5 5 9-10" fill="none" stroke="#d1106f" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ctx = { user: null, casillas: [] };
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -28,13 +30,16 @@ function zonaTxt(u) {
     : u.municipio ? `Presidencia municipal · ${u.municipio}` : 'Todo el estado de Michoacán';
   if (u.rol === 'distrito') return `Responsable · Distrito local ${u.distrito}`;
   if (u.rol === 'federal') return `Responsable · Distrito federal ${u.distrito_federal}`;
+  if (u.rol === 'asp_federal') return `Aspiración diputación federal · DF ${u.distrito_federal}`;
+  if (u.rol === 'asp_local') return `Aspiración diputación local · Distrito ${u.distrito}`;
+  if (u.rol === 'asp_municipal') return `Aspiración ayuntamiento · ${u.municipio}`;
   const secs = u.secciones ? ` · Secc. ${u.secciones.split(',').slice(0, 4).join(', ')}${u.secciones.split(',').length > 4 ? '…' : ''}` : '';
   return `Distrito ${u.distrito}${u.municipio ? ' · ' + u.municipio : ''}${secs}`;
 }
 
 function barraSuperior(extra = '') {
   return html`<header class="top">
-    <img class="top-logo" src="sombrero.png" alt="MIS">
+    <span class="top-marca" aria-hidden="true">${raw(MARCA)}</span>
     <div class="titulo"><b>${ctx.user.nombre || ctx.user.username}</b><small>${zonaTxt(ctx.user)}</small></div>
     <span class="estado-red ${navigator.onLine ? '' : 'off'}" id="red">${navigator.onLine ? 'En línea' : 'Sin internet'}</span>
     ${raw(extra)}
@@ -74,7 +79,7 @@ function ayuda() {
       <li><b>Toque “Nuevo registro”.</b></li>
       <li><b>Tome foto del frente</b> de la INE y luego <b>del reverso</b>.</li>
       <li>El sistema llena los datos solo. <b>Revíselos</b> contra la credencial; lo más importante es la <b>clave de elector</b> y la <b>sección</b>.</li>
-      <li>Elija cómo ayudará (Firma, RC, RG o Apoyo), anote el teléfono, <b>marque el permiso</b> y toque <b>Guardar</b>.</li>
+      <li>Elija cómo ayudará (${MOSTRAR_RC ? 'Firma, RC, RG o Apoyo' : 'Firma o Apoyo'}), anote el teléfono, <b>marque el permiso</b> y toque <b>Guardar</b>.</li>
     </ol>
     <div class="aviso info">Funciona <b>sin internet</b>. Lo que guarde se envía solo cuando haya señal. No cierre sesión si tiene registros “por enviar”.</div>
     <button class="btn bloque primario" data-cerrar>Entendido</button>`));
@@ -97,9 +102,9 @@ function pantallaLogin() {
       Abra el archivo <b>js/config.js</b> y pegue la URL de su Aplicación web de Google (la que termina en <b>/exec</b>).</div></main>`);
   }
   render(app, html`<main style="max-width:420px">
-    <img class="login-logo" src="logo-mis.png" alt="Movimiento Independiente del Sombrero">
+    <div class="login-marca" aria-hidden="true">${raw(MARCA)}</div>
     <h1 class="centro">Estructura Electoral del MIS</h1>
-    <p class="centro muted">Movimiento Independiente del Sombrero · Michoacán<br><small>Acceso solo para personal autorizado</small></p>
+    <p class="centro muted">Michoacán<br><small>Acceso solo para personal autorizado</small></p>
     <form class="tarjeta" id="f">
       <label class="campo"><span>Usuario</span><input type="text" name="u" autocomplete="username" autocapitalize="none" required></label>
       <label class="campo"><span>Contraseña</span><input type="password" name="p" autocomplete="current-password" required></label>
@@ -292,7 +297,7 @@ async function cargarMios(soloLista = false) {
 // ---------- Administración / Responsable ----------
 const SECCIONES_ADMIN = [
   ['panel', '📊', 'Panel'], ['registros', '🗂️', 'Registros'], ['capturar', '➕', 'Capturar'],
-  ['usuarios', '👥', 'Usuarios'], ['referentes', '✍️', 'Firmas', ['admin', 'distrito', 'federal']], ['catalogo', '🗳️', 'Casillas', 'admin'], ['bitacora', '🛡️', 'Bitácora', 'admin'],
+  ['usuarios', '👥', 'Usuarios'], ['referentes', '✍️', 'Firmas', ['admin', 'distrito', 'federal', 'asp_federal', 'asp_local', 'asp_municipal']], ['catalogo', '🗳️', 'Casillas', 'admin'], ['bitacora', '🛡️', 'Bitácora', 'admin'],
 ];
 async function rutear() {
   if (!ctx.user) return pantallaLogin();

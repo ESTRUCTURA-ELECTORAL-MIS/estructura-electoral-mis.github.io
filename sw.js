@@ -1,10 +1,10 @@
 // Service worker: permite abrir la app y capturar sin internet.
 // Los datos nunca pasan por aquí: van directo a Google (otro dominio) y no se guardan en caché.
-const VERSION = 'c24';
+const VERSION = 'c25';
 const SHELL = `shell-${VERSION}`;
 const VENDOR = 'vendor-v2';
 const ARCHIVOS = [
-  './', 'index.html', 'app.css', 'manifest.webmanifest', 'icon-192.png', 'logo-mis.png', 'sombrero.png',
+  './', 'index.html', 'app.css', 'manifest.webmanifest', 'icon-192.png',
   'app.js', 'api.js', 'config.js', 'google.js', 'store.js', 'ui.js', 'sync.js', 'ocr.js', 'ine.js',
   'captura.js', 'camara.js', 'admin.js', 'compromiso.js', 'catalogo.js',
 ];
