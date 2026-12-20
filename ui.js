@@ -48,6 +48,8 @@ export const sec4 = (s) => String(s ?? '').padStart(4, '0');
 export const ROL_TXT = { firma: 'Firma', RC: 'RC', RG: 'RG', apoyo: 'Apoyo' };
 // Por ahora no se dan RC ni RG: solo se capturan ciudadanos (firma / apoyo). Para volver a mostrarlos, cambie a true.
 export const MOSTRAR_RC = false;
+// Apartado de referentes de firmas: oculto por ahora (no se ocupa). Para volver a mostrarlo, cambie a true.
+export const MOSTRAR_FIRMAS = false;
 export const ROLES_VISIBLES = Object.keys(ROL_TXT).filter((k) => MOSTRAR_RC || !['RC', 'RG'].includes(k));
 // Para mostrar registros viejos que hubieran quedado con otro rol
 export const rolTxt = (r) => ROL_TXT[r] || String(r || '');

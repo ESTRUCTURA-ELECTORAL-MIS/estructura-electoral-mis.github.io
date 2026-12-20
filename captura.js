@@ -165,7 +165,9 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
     const n = parseInt(s.d.seccion, 10);
     if (!s.d.seccion) return { ok: false, msg: 'Escriba la sección (4 dígitos)' };
     const cas = porSeccion.get(n);
-    if (!cas) return { ok: false, msg: `La sección ${sec4(n)} no está en su zona asignada` };
+    if (!(n >= 1 && n <= 9999)) return { ok: false, msg: 'La sección debe ser de 4 dígitos' };
+    // Fuera de su zona también se registra: cuenta para su estructura
+    if (!cas) return { ok: true, msg: `Sección ${sec4(n)} · se registra y cuenta para su equipo`, casillas: [] };
     const c = cas[0];
     const df = cas.find((x) => x.distrito_federal);
     return { ok: true, msg: `${c.municipio} · Distrito local ${c.distrito}${df ? ' · Federal ' + df.distrito_federal : ''} · ${cas.length} casilla${cas.length > 1 ? 's' : ''}`, casillas: cas };

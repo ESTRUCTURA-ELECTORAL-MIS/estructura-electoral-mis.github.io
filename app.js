@@ -1,4 +1,4 @@
-import { html, raw, render, $, toast, num, sec4, rolTxt, fecha, dialogo, MOSTRAR_RC } from './ui.js';
+import { html, raw, render, $, toast, num, sec4, rolTxt, fecha, dialogo, MOSTRAR_RC, MOSTRAR_FIRMAS } from './ui.js';
 import { api, cargarToken, setToken, getToken, configurado } from './api.js';
 import { kvGet, kvSet, pendientes, pendienteDel, borrarTodo } from './store.js';
 import { iniciarSync, sincronizar, alCambiar } from './sync.js';
@@ -304,7 +304,7 @@ async function rutear() {
   if (ctx.user.rol === 'capturador') return inicioCapturador();
   const ruta = (location.hash.replace(/^#\//, '') || 'panel').split('?')[0];
   if (ruta === 'capturar') return abrirCaptura();
-  const permitido = (x) => !x[3] || [].concat(x[3]).includes(ctx.user.rol);
+  const permitido = (x) => (x[0] !== 'referentes' || MOSTRAR_FIRMAS) && (!x[3] || [].concat(x[3]).includes(ctx.user.rol));
   const items = SECCIONES_ADMIN.filter(permitido);
   document.body.classList.add('con-nav');
   render(app, html`${barraSuperior()}<main class="ancho" id="vista"></main>

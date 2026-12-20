@@ -701,8 +701,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
     const calidad = conCalidad && ['propietario', 'suplente'].includes(d.calidad) ? d.calidad : '';
     if (conCalidad && !calidad) err.push('Indique si es propietario o suplente');
     if (err.length) throw fallo(400, err.join('. '));
-    const zona = this.uno('SELECT seccion, distrito, municipio, distrito_federal, df_nombre FROM secciones WHERE seccion = ?', seccion);
-    if (!zona || !this.enAlcance(u, zona)) throw fallo(403, `La sección ${sec4(seccion)} no está asignada a usted o no existe en el catálogo`, 'SECCION');
+    // Se acepta a cualquier persona, sea de la sección que sea: cuenta para la estructura de quien la capturó.
+    // Si la sección no viene en el catálogo, se guarda igual (sin distrito ni municipio).
+    const zona = this.uno('SELECT seccion, distrito, municipio, distrito_federal, df_nombre FROM secciones WHERE seccion = ?', seccion)
+      || { seccion, distrito: 0, municipio: '', distrito_federal: 0 };
     let casilla_id = '';
     if (d.casilla_id) {
       const c = this.casillaVigente(d.casilla_id);
@@ -900,6 +902,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
       if (q.federal && ['admin', 'estatal'].includes(u.rol)) { w.push(`${a}distrito_federal = ?`); p.push(Number(q.federal)); }
       return { w: w.join(' AND '), p };
     };
+    // Aspiración: sus registros cuentan aunque la persona viva fuera de su zona (solo se aplican los filtros que eligió)
+    const filtrosEstructura = (a) => {
+      const w = ['1=1'], p = [];
+      if (q.distrito && u.rol === 'asp_federal') { w.push(`${a}distrito = ?`); p.push(Number(q.distrito)); }
+      if (q.municipio) { w.push(`${a}municipio = ?`); p.push(String(q.municipio)); }
+      return { w: w.join(' AND '), p };
+    };
     if (nivel === 'capturadores') return { lista: this.panelCapturadores(u, q) };
     if (nivel === 'casillas') {
       const f = filtros('c.'); const w = [f.w, 'c.proceso = ?'], p = [...f.p, proceso];
@@ -919,12 +928,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
     const fa = filtros('a.');
     // Aspiración: se cuenta solo lo de su estructura (directo de los registros de sus capturadores)
     const asp = esAsp(u), deEstructura = (a) => (asp ? ` AND ${a}capturador_id IN (SELECT id FROM usuarios WHERE jefe = ${Number(u.id)})` : '');
+    const fe = asp ? filtrosEstructura('a.') : null;
     const regs = asp
       ? this.q(`SELECT ${sel('a.')} COUNT(*) registros, SUM(a.rol = 'RC') rc, SUM(a.rol = 'RG') rg, SUM(a.rol = 'RP') rp, SUM(a.rol = 'firma') firma, SUM(a.rol = 'apoyo') apoyo
-        FROM registros a WHERE ${fa.w}${deEstructura('a.')} ${grp('a.')}`, ...fa.p)
+        FROM registros a WHERE ${fe.w}${deEstructura('a.')} ${grp('a.')}`, ...fe.p)
       : this.q(`SELECT ${sel('a.')} SUM(a.registros) registros, SUM(a.rc) rc, SUM(a.rg) rg, SUM(a.rp) rp, SUM(a.firma) firma, SUM(a.apoyo) apoyo
       FROM agg_seccion a WHERE ${fa.w} ${grp('a.')}`, ...fa.p);
-    const fd = filtros('d.');
+    const fd = asp ? filtrosEstructura('d.') : filtros('d.');
     const hoy = this.q(`SELECT ${sel('d.')} SUM(d.n) hoy FROM agg_dia d WHERE d.dia = ? AND ${fd.w}${deEstructura('d.')} ${grp('d.')}`, hoyMX(), ...fd.p);
     const vacio = (x) => ({ distrito: x.distrito, municipio: x.municipio, seccion: x.seccion, distrito_federal: x.distrito_federal || 0, nombre: x.nombre || '',
       nombre_federal: x.nombre_federal || '', casillas: 0, con_rc: 0, completas: 0, registros: 0, rc: 0, rg: 0, rp: 0, firma: 0, apoyo: 0, hoy: 0 });
