@@ -1374,7 +1374,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
     }
     this.run('INSERT INTO tareas (tipo, uuid, datos, proximo, frente, reverso) VALUES (?,?,?,?,?,?)', tipo, uuid, JSON.stringify(datos || {}), Date.now(),
       f && f.frente ? f.frente : null, f && f.reverso ? f.reverso : null);
-    this.programar(Date.now() + 1500);
+    // Si Google está en descanso (no respondía), el registro espera en la fila a que termine el descanso
+    if (this.descansoHasta === undefined) this.descansoHasta = Number((this.uno("SELECT v FROM meta WHERE k = 'descanso'") || { v: 0 }).v);
+    this.programar(Math.max(Date.now() + 1500, this.descansoHasta || 0));
   }
   // Una sola alarma a la vez (cada alarma cuenta como petición): se juntan los envíos de varios segundos
   programar(cuando) {
@@ -1389,20 +1391,43 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
     const inicio = Date.now();
     // Envía a Google de 5 en 5 (cada envío tarda unos segundos), durante máximo 2 minutos por turno.
     // De cada registro solo va su tarea más vieja (guardar antes que actualizar o borrar).
-    while (Date.now() - inicio < 120000) {
-      const ahoraMs = Date.now(), vistos = new Set(), lista = [];
-      for (const t of this.q('SELECT id, tipo, uuid, datos, intentos, proximo FROM tareas ORDER BY id LIMIT 300')) {
-        if (vistos.has(t.uuid)) continue;
-        vistos.add(t.uuid);
-        if (t.proximo <= ahoraMs) lista.push(t);
-        if (lista.length >= 5) break;
-      }
-      if (!lista.length) break;
-      await Promise.all(lista.map((t) => this.enviarTarea(t)));
+    // La fila se lee UNA vez por turno (sin los datos ni las fotos): así, aunque haya miles en espera o Google
+    // esté caído, no se gasta de más del plan gratis y no se queda revisando la fila sin parar.
+    const vistos = new Map(), listas = [];
+    let espera = Infinity, ultimo = 0, detras = false;
+    for (const t of this.q('SELECT id, uuid, proximo FROM tareas ORDER BY id')) {
+      ultimo = t.id;
+      // Otra tarea del mismo registro (ej. una corrección): va en cuanto se envíe la primera
+      if (vistos.has(t.uuid)) { if (vistos.get(t.uuid)) detras = true; continue; }
+      const lista = t.proximo <= inicio;
+      vistos.set(t.uuid, lista);
+      if (lista) listas.push(t.id); else espera = Math.min(espera, t.proximo);
     }
-    const sig = this.uno('SELECT MIN(proximo) p FROM tareas');
-    if (sig && sig.p) this.programar(Math.max(sig.p, Date.now() + 1500));
-    if (this.env.MEDIR) console.log(`alarma: lecturas ${this.lect}, escrituras ${this.escr}`);
+    let i = 0, fallasSeguidas = 0;
+    while (i < listas.length && Date.now() - inicio < 120000) {
+      const lote = listas.slice(i, i + 5).map((id) => this.uno('SELECT id, tipo, uuid, datos, intentos, proximo FROM tareas WHERE id = ?', id)).filter(Boolean);
+      i += 5;
+      const res = await Promise.all(lote.map((t) => this.enviarTarea(t)));
+      // Si fallan dos tandas completas seguidas, Google no está respondiendo: se deja descansar y se reintenta luego
+      for (const x of res) if (x !== true) espera = Math.min(espera, x); // cuándo toca reintentar lo que falló
+      fallasSeguidas = res.length && res.every((x) => x !== true) ? fallasSeguidas + 1 : 0;
+      if (fallasSeguidas >= 2) break;
+    }
+    // Lo que quedó sin enviar en este turno sigue listo: el siguiente turno empieza enseguida
+    if (i < listas.length) espera = Math.min(espera, Date.now());
+    // Tareas que esperaban detrás de otra del mismo registro, o que llegaron mientras se enviaba: siguiente turno, enseguida
+    if (detras && i > 0) espera = Math.min(espera, Date.now());
+    if (this.uno('SELECT id FROM tareas WHERE id > ? LIMIT 1', ultimo)) espera = Math.min(espera, Date.now());
+    // Google no responde: descanso de 30 s, 1, 2, 4 y hasta 5 min mientras siga así (nada se pierde: todo espera en la fila)
+    // (se apunta en la base: el servidor puede reiniciarse entre turnos)
+    const caidas = fallasSeguidas >= 2 ? Number((this.uno("SELECT v FROM meta WHERE k = 'caidas'") || { v: 0 }).v) + 1 : 0;
+    if (caidas) {
+      this.descansoHasta = Date.now() + Math.min(5 * 60000, 30000 * 2 ** Math.min(caidas - 1, 4));
+      espera = this.descansoHasta;
+      this.run("INSERT OR REPLACE INTO meta (k, v) VALUES ('caidas', ?), ('descanso', ?)", String(caidas), String(this.descansoHasta));
+    } else if (i > 0 && this.descansoHasta !== 0) { this.descansoHasta = 0; this.run("DELETE FROM meta WHERE k IN ('caidas', 'descanso')"); }
+    if (espera < Infinity) this.programar(Math.max(espera, Date.now() + 1500));
+    if (this.env.MEDIR) console.log(`alarma: lecturas ${this.lect}, escrituras ${this.escr}, listas ${listas.length}, enviadas ${i}, siguiente en ${Math.round((espera - Date.now()) / 1000)} s`);
   }
   async enviarTarea(t) {
     try {
@@ -1427,9 +1452,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ref_clave ON referentes(clave) WHERE clave 
         }
       }
       this.run('DELETE FROM tareas WHERE id = ?', t.id);
+      return true;
     } catch (e) {
       const intentos = t.intentos + 1;
-      this.run('UPDATE tareas SET intentos = ?, proximo = ?, error = ? WHERE id = ?', intentos, Date.now() + Math.min(60 * 60000, 15000 * 2 ** Math.min(intentos, 8)), String(e.message).slice(0, 300), t.id);
+      // Reintentos: 30 s, 1, 2, 4, 8 min… y como máximo cada 15 min
+      const proximo = Date.now() + Math.min(15 * 60000, 15000 * 2 ** Math.min(intentos, 8));
+      this.run('UPDATE tareas SET intentos = ?, proximo = ?, error = ? WHERE id = ?', intentos, proximo, String(e.message).slice(0, 300), t.id);
+      return proximo;
     }
   }
 

@@ -21,11 +21,20 @@ const ROLES = [
   ['apoyo', 'Apoyo', 'Ayuda general'],
 ].filter(([v]) => ROLES_VISIBLES.includes(v));
 
-export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
+// Último "cómo nos va a ayudar" elegido: se deja marcado en el siguiente registro (ahorra un toque)
+const ROL_KEY = 'ultimo-rol';
+// La cámara se abre sola solo si en este celular ya se usó la de la app (recuadro verde) y funcionó
+const CAM_KEY = 'camara-app';
+const camaraUsada = () => { try { return localStorage.getItem(CAM_KEY) === '1'; } catch { return false; } };
+const marcarCamara = (si) => { try { if (si) localStorage.setItem(CAM_KEY, '1'); else localStorage.removeItem(CAM_KEY); } catch { /* */ } };
+const ultimoRol = () => { try { const r = localStorage.getItem(ROL_KEY); return ROLES.some(([v]) => v === r) ? r : ''; } catch { return ''; } };
+
+export function iniciarCaptura(el, ctx, alTerminar, previo = null, { abrir = false } = {}) {
   const s = {
     paso: 1, frente: null, reverso: null, frenteURL: '', reversoURL: '',
     d: { nombre: '', paterno: '', materno: '', clave: '', curp: '', seccion: '', domicilio: '', telefono: '' },
-    avisos: [], rol: '', calidad: '', casilla_id: null, permiso: false, leido: false, duplicada: false,
+    avisos: [], rol: ultimoRol(), calidad: '', casilla_id: null, permiso: false, leido: false, duplicada: false,
+    preF: null, preR: null, // lecturas de Google que se adelantan mientras se toma la otra foto
   };
   const porSeccion = new Map();
   for (const c of ctx.casillas) {
@@ -40,7 +49,11 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
   };
   const limpiar = () => { [s.frenteURL, s.reversoURL].forEach((u) => u && URL.revokeObjectURL(u)); };
 
-  function pasoFoto(lado) {
+  // Lectura de Google de UN lado (misma foto, mismo tamaño y mismo lector de siempre); null si falla
+  const leerLado = (orig) => comprimir(orig, 2000, 0.85).then(aBase64)
+    .then((b) => conLimite(llamar('leerINE', { frente: b, reverso: '' }), 60000)).then((g) => g.frente || '').catch((e) => { console.warn('Lector de Google:', e.message); return null; });
+
+  function pasoFoto(lado, abrirYa = false) {
     const esFrente = lado === 'frente';
     const url = esFrente ? s.frenteURL : s.reversoURL;
     render(el, html`
@@ -60,27 +73,38 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
     `);
     const input = $('#foto', el);
     // Con cámara en la app: se abre con el recuadro verde. Si no se puede, queda la cámara normal del celular
+    const conCamara = async () => {
+      const f = await abrirCamara({
+        titulo: esFrente ? 'FRENTE de la INE' : 'REVERSO de la INE',
+        ayuda: 'Acomode la credencial dentro del recuadro; se pone verde cuando ya está bien',
+        alNormal: () => { marcarCamara(false); input.click(); },
+      });
+      if (f) marcarCamara(true);
+      if (f && el.isConnected) usarFoto(f, true);
+    };
     if (camaraDisponible()) {
-      $('#zona', el).addEventListener('click', async (e) => {
+      $('#zona', el).addEventListener('click', (e) => {
         if (e.target === input) return;
         e.preventDefault();
-        const f = await abrirCamara({
-          titulo: esFrente ? 'FRENTE de la INE' : 'REVERSO de la INE',
-          ayuda: 'Acomode la credencial dentro del recuadro; se pone verde cuando ya está bien',
-          alNormal: () => input.click(),
-        });
-        if (f) usarFoto(f);
+        conCamara();
       });
+      // Flujo rápido: la cámara se abre sola (al empezar, y para el reverso después del frente)
+      if (abrirYa && !url && camaraUsada()) conCamara();
     }
-    input.addEventListener('change', (e) => usarFoto(e.target.files[0]));
-    async function usarFoto(f) {
+    input.addEventListener('change', (e) => usarFoto(e.target.files[0], false));
+    async function usarFoto(f, deCamara) {
       if (!f) return;
       try {
         const blob = await comprimir(f);
         // Se guarda la foto original (alta resolución) solo en memoria para leerla mejor; se envía la versión reducida
-        if (esFrente) { if (s.frenteURL) URL.revokeObjectURL(s.frenteURL); s.frente = blob; s.frenteOrig = f; s.frenteURL = URL.createObjectURL(blob); }
-        else { if (s.reversoURL) URL.revokeObjectURL(s.reversoURL); s.reverso = blob; s.reversoOrig = f; s.reversoURL = URL.createObjectURL(blob); }
+        // Con internet, Google empieza a leer este lado desde ya (mientras se toma la otra foto)
+        const pre = navigator.onLine ? leerLado(f) : null;
+        if (esFrente) { if (s.frenteURL) URL.revokeObjectURL(s.frenteURL); s.frente = blob; s.frenteOrig = f; s.frenteURL = URL.createObjectURL(blob); s.preF = pre; }
+        else { if (s.reversoURL) URL.revokeObjectURL(s.reversoURL); s.reverso = blob; s.reversoOrig = f; s.reversoURL = URL.createObjectURL(blob); s.preR = pre; }
         s.leido = false;
+        // Con la cámara de la app (recuadro verde) se avanza solo: frente → reverso → leer
+        if (deCamara && esFrente && !s.reverso) return pasoFoto('reverso', true);
+        if (deCamara && !esFrente) return leer();
         pasoFoto(lado);
       } catch { toast('No se pudo abrir la foto. Intente de nuevo.', 'mal'); }
     }
@@ -113,12 +137,11 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
       if (navigator.onLine) {
         if (etapa()) etapa().textContent = 'Leyendo con Google…';
         const i = $('#prog', el); if (i) i.style.width = '35%';
-        try {
-          const [bf, br] = await Promise.all([comprimir(fOrig, 2000, 0.85).then(aBase64), rOrig ? comprimir(rOrig, 2000, 0.85).then(aBase64) : '']);
-          const g = await conLimite(llamar('leerINE', { frente: bf, reverso: br }), 60000);
-          gF = g.frente || ''; gR = g.reverso || '';
-          r = parseINE(gF, gR);
-        } catch (e) { console.warn('Lector de Google no disponible:', e.message); }
+        // Se aprovecha la lectura que ya iba adelantada; si falló o no había, se lee ahora (una vez más)
+        const lado = async (pre, orig) => { let t = pre ? await pre : null; if (t === null && !cancelado) t = await leerLado(orig); return t; };
+        const [a, b] = await Promise.all([lado(s.preF, fOrig), rOrig ? lado(s.preR, rOrig) : '']);
+        gF = a || ''; gR = b || '';
+        if (a !== null || b !== null) r = parseINE(gF, gR);
         if (cancelado) return;
       }
       // 2) Sin internet o si faltó algo: lector del celular, y se combinan ambas lecturas
@@ -313,6 +336,7 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
       if (t && t.length !== 10) return toast('El teléfono debe tener 10 dígitos', 'mal');
       if (!s.permiso) return toast('Falta marcar el permiso de la persona', 'mal');
       $('#guardar', el).disabled = true;
+      try { localStorage.setItem(ROL_KEY, s.rol); } catch { /* */ }
       await guardar();
     };
   }
@@ -343,7 +367,7 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
       <button class="btn enorme primario bloque" id="otra"><span class="ico">➕</span>Registrar otra persona</button>
       <p></p>
       <button class="btn grande bloque" id="inicio">Ir al inicio</button>`);
-    $('#otra', el).onclick = () => iniciarCaptura(el, ctx, alTerminar);
+    $('#otra', el).onclick = () => iniciarCaptura(el, ctx, alTerminar, null, { abrir: true });
     $('#inicio', el).onclick = () => alTerminar();
     if (enLinea) {
       await sincronizar();
@@ -368,5 +392,5 @@ export function iniciarCaptura(el, ctx, alTerminar, previo = null) {
     if (s.reverso) s.reversoURL = URL.createObjectURL(s.reverso);
     s.avisos = previo.error ? [previo.error] : [];
     pasoDatos();
-  } else pasoFoto('frente');
+  } else pasoFoto('frente', abrir);
 }

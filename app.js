@@ -241,7 +241,7 @@ function abrirCaptura(previo) {
   if (quitarOyente) { quitarOyente(); quitarOyente = null; }
   render(app, html`${barraSuperior()}<main id="cap"></main>`);
   conectarBarra();
-  iniciarCaptura($('#cap'), ctx, () => (ctx.user.rol === 'capturador' ? inicioCapturador() : (location.hash = '#/panel', rutear())), previo);
+  iniciarCaptura($('#cap'), ctx, () => (ctx.user.rol === 'capturador' ? inicioCapturador() : (location.hash = '#/panel', rutear())), previo, { abrir: !previo });
 }
 
 async function pintarPendientes() {
